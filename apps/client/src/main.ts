@@ -1,26 +1,69 @@
-import { NEUTRAL_INPUT, RIDERS_PER_RACE, type InputCommand } from '@street-rash/shared';
+import {
+  computeStats,
+  getBike,
+  NEUTRAL_INPUT,
+  RIDERS_PER_RACE,
+  type InputCommand,
+} from '@street-rash/shared';
 import { FixedStepLoop, Sim } from '@street-rash/sim';
 import { Vector3 } from 'three';
+import { createTuningPanel } from './dev/tuning-panel';
 import { Keyboard } from './input/keyboard';
-import { applyInterpolated } from './render/interpolate';
+import { BikeView } from './render/bike-view';
+import { ChaseCamera } from './render/chase-camera';
+import { createMapView } from './render/map-view';
 import { createView } from './render/scene';
+import { Hud } from './ui/hud';
 
 const PLAYER = 0;
-const CAMERA_OFFSET = new Vector3(0, 4, 9);
+const DEFAULT_PLAYER_BIKE = 'pulse-200';
+/** Parked opponents until bots can ride: one of each of these, in grid order. */
+const OPPONENT_BIKES = [
+  'sparrow-110',
+  'piazza-150',
+  'thumper-350',
+  'boulevard-500',
+  'dirtstreet-690',
+  'striker-900',
+  'apex-1000',
+];
+const OPPONENT_COLORS = [0x3b82f6, 0x10b981, 0xa855f7, 0xeab308, 0xef4444, 0x14b8a6, 0xf472b6];
+const PLAYER_COLOR = 0xff5a1f;
 const SUN_OFFSET = new Vector3(30, 60, 20);
 
 async function main(): Promise<void> {
   const canvas = document.querySelector<HTMLCanvasElement>('#game');
   const debug = document.querySelector<HTMLDivElement>('#debug');
-  if (!canvas || !debug) throw new Error('Missing #game canvas or #debug element');
+  const hudRoot = document.querySelector<HTMLDivElement>('#hud');
+  if (!canvas || !debug || !hudRoot) throw new Error('Missing #game, #debug or #hud element');
+
+  const requested = new URLSearchParams(location.search).get('bike') ?? DEFAULT_PLAYER_BIKE;
+  const playerModel = getBike(requested);
+  const bikeIds = [playerModel.id, ...OPPONENT_BIKES].slice(0, RIDERS_PER_RACE);
 
   const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
-  const sim = await Sim.create({ seed, riderCount: RIDERS_PER_RACE });
-  const view = await createView(canvas, sim.riderCount);
+  const sim = await Sim.create({ seed, bikes: bikeIds.map((id) => computeStats(id)) });
+  const view = await createView(canvas);
+  view.scene.add(createMapView(sim.map));
+
+  const bikes = bikeIds.map((id, i) => {
+    const bike = new BikeView(
+      i,
+      sim.stats(i),
+      getBike(id),
+      i === PLAYER ? PLAYER_COLOR : OPPONENT_COLORS[i - 1]!,
+    );
+    view.scene.add(bike.root);
+    return bike;
+  });
+
   const keyboard = new Keyboard();
   const loop = new FixedStepLoop();
+  const chase = new ChaseCamera(view.camera);
+  const hud = new Hud(hudRoot);
+  if (import.meta.env.DEV) createTuningPanel(sim, PLAYER, playerModel.id);
 
-  // Opponents have no driver yet and stay neutral.
+  // Opponents have no driver yet and stay parked.
   const inputs: InputCommand[] = Array.from({ length: sim.riderCount }, () => NEUTRAL_INPUT);
   let prev = sim.snapshot();
   let curr = sim.snapshot();
@@ -31,14 +74,11 @@ async function main(): Promise<void> {
   });
 
   let lastTime = performance.now();
-  let fps = 0;
   let fpsFrames = 0;
   let fpsSince = lastTime;
-  const lookTarget = new Vector3();
-  const offset = new Vector3();
 
   await view.renderer.setAnimationLoop((now) => {
-    const frameSeconds = (now - lastTime) / 1000;
+    const frameSeconds = Math.min(0.25, (now - lastTime) / 1000);
     lastTime = now;
 
     let alpha = 1;
@@ -49,30 +89,34 @@ async function main(): Promise<void> {
         [prev, curr] = [curr, sim.snapshot(prev)];
       });
     }
-    applyInterpolated(prev, curr, alpha, view.riders);
-    sim.drainEvents();
+    for (const e of sim.drainEvents()) {
+      if (e.type === 'respawn' && e.riderId === PLAYER) chase.snap();
+    }
 
-    const player = view.riders[PLAYER]!;
-    offset.copy(CAMERA_OFFSET).applyQuaternion(player.quaternion);
-    view.camera.position.copy(player.position).add(offset);
-    lookTarget.copy(player.position).setY(player.position.y + 1);
-    view.camera.lookAt(lookTarget);
+    for (const bike of bikes) bike.update(prev, curr, alpha);
+    const status = sim.riderStatus(PLAYER);
+    const player = bikes[PLAYER]!.root;
+    chase.update(
+      player,
+      status.forwardSpeed,
+      status.nitro.phase === 'active',
+      paused ? 0 : frameSeconds,
+    );
     view.sun.position.copy(player.position).add(SUN_OFFSET);
     view.sun.target.position.copy(player.position);
+    hud.update(status);
 
     view.renderer.render(view.scene, view.camera);
 
     fpsFrames++;
     if (now - fpsSince >= 500) {
-      fps = (fpsFrames * 1000) / (now - fpsSince);
+      const fps = (fpsFrames * 1000) / (now - fpsSince);
       fpsFrames = 0;
       fpsSince = now;
-      const input = inputs[PLAYER]!;
       debug.textContent = [
         `${view.backend} · ${fps.toFixed(0)} fps · tick ${sim.tick}${paused ? ' · PAUSED' : ''}`,
-        `seed ${seed}`,
-        `W/S throttle/brake · A/D steer · Space swing · Enter nitro · Esc pause`,
-        `input t=${input.throttle} b=${input.brake} s=${input.steer} swing=${input.swing} nitro=${input.nitro}`,
+        `${playerModel.name} · seed ${seed}`,
+        `W/S throttle/brake · A/D steer · Enter nitro · Esc pause`,
       ].join('\n');
     }
   });

@@ -1,5 +1,9 @@
+import type { BikeEvent } from './bike/controller';
+
 /** Things that happened during a tick, for audio, HUD and effects to react to. */
-export type SimEvent = { type: 'riderSpawned'; tick: number; riderId: number };
+export type SimEvent =
+  | { type: 'riderSpawned'; tick: number; riderId: number }
+  | (BikeEvent & { tick: number; riderId: number });
 
 export class EventQueue {
   private events: SimEvent[] = [];

@@ -1,6 +1,6 @@
 # Plan — Street Racing Game v1 (single-player + accounts)
 
-Status: Not started · Created 2026-12-17
+Status: In progress · Created 2026-12-17
 Architecture: [docs/system-architecture.md](../../docs/system-architecture.md)
 
 ## Goal
@@ -12,7 +12,7 @@ A playable browser game: you plus 7 bots race on one street track (Vietnamese to
 | # | Phase | Depends on | Est. | Status |
 |---|---|---|---|---|
 | 01 | [Foundation: monorepo, renderer, Rapier, fixed-step sim](phase-01-foundation.md) | — | 1 wk | ✅ 2026-12-17 |
-| 02 | [Bike physics, controls, camera](phase-02-bike-physics-controls.md) | 01 | 2 wk | ☐ |
+| 02 | [Bike physics, controls, camera](phase-02-bike-physics-controls.md) | 01 | 2 wk | ✅ 2026-12-17 |
 | 03 | [Realistic look-dev, references, Blender pipeline](phase-03-art-reference-blender-pipeline.md) — bike references done ([bike-design.md](../../docs/bike-design.md)) | — (parallel with 01–02) | 5 wk | ◐ |
 | 04 | [Track 1 + living street](phase-04-track-and-ambient-world.md) | 02, 03 | 5 wk | ☐ |
 | 05 | [Combat: weapons, swing side, knockdown](phase-05-combat.md) | 02 | 1.5 wk | ☐ |

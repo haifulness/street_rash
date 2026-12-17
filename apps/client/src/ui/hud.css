@@ -1,0 +1,58 @@
+#hud {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  color: #fff;
+  font:
+    600 14px/1.2 system-ui,
+    sans-serif;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  text-align: right;
+  pointer-events: none;
+}
+.hud-speed span {
+  font-size: 56px;
+  font-variant-numeric: tabular-nums;
+}
+.hud-speed small {
+  margin-left: 6px;
+  opacity: 0.8;
+}
+.hud-nitro {
+  position: relative;
+  width: 220px;
+  height: 18px;
+  margin-top: 8px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  text-align: center;
+}
+.hud-nitro-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #38bdf8;
+  transition: width 80ms linear;
+}
+.hud-nitro-fill[data-phase='active'] {
+  background: #f97316;
+}
+.hud-nitro-fill[data-phase='cooldown'] {
+  background: #64748b;
+}
+.hud-nitro span {
+  position: relative;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  line-height: 18px;
+}
+.hud-notice {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 38%;
+  text-align: center;
+  font-size: 42px;
+  letter-spacing: 0.1em;
+  color: #fecaca;
+}

@@ -1,15 +1,12 @@
-import type { InputCommand } from '@street-rash/shared';
-import { afterEach, describe, expect, it } from 'vitest';
-import { Rng, Sim } from '../src';
+import { computeStats, type InputCommand } from '@street-rash/shared';
+import { describe, expect, it } from 'vitest';
+import { PROVING_GROUND, Rng } from '../src';
+import { makeSim } from './helpers';
 
-const sims: Sim[] = [];
-afterEach(() => sims.splice(0).forEach((s) => s.dispose()));
-
-async function makeSim(seed: number, riderCount = 8): Promise<Sim> {
-  const sim = await Sim.create({ seed, riderCount });
-  sims.push(sim);
-  return sim;
-}
+const BIKES = ['sparrow-110', 'pulse-200', 'apex-1000', 'boulevard-500'].flatMap((id) => [
+  computeStats(id),
+  computeStats(id),
+]);
 
 /** A varied, reproducible input log: each rider changes its controls every 30 ticks. */
 function inputLog(seed: number, ticks: number, riders: number): InputCommand[][] {
@@ -23,7 +20,7 @@ function inputLog(seed: number, ticks: number, riders: number): InputCommand[][]
         brake: rng.next() < 0.2 ? rng.next() : 0,
         steer: rng.range(-1, 1),
         swing: rng.next() < 0.1,
-        nitro: rng.next() < 0.05,
+        nitro: rng.next() < 0.3,
       }));
     }
     log.push(current);
@@ -31,24 +28,30 @@ function inputLog(seed: number, ticks: number, riders: number): InputCommand[][]
   return log;
 }
 
-async function run(seed: number, log: InputCommand[][]): Promise<Float64Array> {
-  const sim = await makeSim(seed);
-  for (const inputs of log) sim.step(inputs);
+async function run(seed: number, log: InputCommand[][]) {
+  const sim = await makeSim({ seed, bikes: BIKES, map: PROVING_GROUND });
+  const events = [];
+  for (const inputs of log) {
+    sim.step(inputs);
+    events.push(...sim.drainEvents());
+  }
   expect(sim.tick).toBe(log.length);
-  return sim.snapshot().riders.slice();
+  return { riders: Array.from(sim.snapshot().riders), events };
 }
 
 describe('determinism', () => {
-  it('replays identically from the same seed and inputs over 1000 ticks', async () => {
+  it('replays 8 bikes identically from the same seed and inputs over 1000 ticks', async () => {
     const log = inputLog(42, 1000, 8);
     const a = await run(7, log);
     const b = await run(7, log);
-    expect(Array.from(b)).toEqual(Array.from(a));
+    expect(b.riders).toEqual(a.riders);
+    expect(b.events).toEqual(a.events);
+    expect(a.events.some((e) => e.type === 'nitroStart')).toBe(true);
   });
 
   it('diverges when the inputs differ', async () => {
     const a = await run(7, inputLog(1, 300, 8));
     const b = await run(7, inputLog(2, 300, 8));
-    expect(Array.from(b)).not.toEqual(Array.from(a));
+    expect(b.riders).not.toEqual(a.riders);
   });
 });

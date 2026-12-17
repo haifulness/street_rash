@@ -1,8 +1,14 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { NEUTRAL_INPUT, SIM_DT, type InputCommand } from '@street-rash/shared';
+import { NEUTRAL_INPUT, SIM_DT, type BikeStats, type InputCommand } from '@street-rash/shared';
+import { Bike, type BikeEvent } from './bike/controller';
+import { CRASH_RECOVERY_TICKS } from './bike/crash';
+import type { NitroPhase } from './bike/nitro';
 import { EventQueue, type SimEvent } from './events';
 import { sanitizeInput } from './input';
+import { buildMap, type StaticMap } from './map';
+import { PROVING_GROUND } from './maps/proving-ground';
 import { Rng } from './rng';
+import { v3 } from './vec';
 
 let physicsReady: Promise<void> | undefined;
 
@@ -14,11 +20,30 @@ export function initPhysics(): Promise<void> {
 
 export interface SimOptions {
   seed: number;
-  riderCount: number;
+  /** One entry per rider; rider i rides bikes[i]. */
+  bikes: readonly BikeStats[];
+  map?: StaticMap;
 }
 
-/** Floats per rider in a snapshot: position xyz + rotation quaternion xyzw. */
-export const SNAPSHOT_STRIDE = 7;
+/** Per-rider layout of `SimSnapshot.riders`. */
+export const SNAPSHOT = {
+  /** position x, y, z */
+  POS: 0,
+  /** rotation quaternion x, y, z, w */
+  ROT: 3,
+  /** visual lean, rad, positive = right */
+  LEAN: 7,
+  /** visual front-fork steer angle, rad, positive = right */
+  FORK: 8,
+  /** accumulated wheel rotation, rad */
+  WHEEL_ANGLE: 9,
+  /** suspension compression, metres */
+  COMPRESSION_FRONT: 10,
+  COMPRESSION_REAR: 11,
+  /** signed forward speed, m/s */
+  SPEED: 12,
+} as const;
+export const SNAPSHOT_STRIDE = 13;
 
 export interface SimSnapshot {
   tick: number;
@@ -26,13 +51,15 @@ export interface SimSnapshot {
   riders: Float64Array;
 }
 
-/** Half extents of the placeholder rider body (metres). */
-export const RIDER_HALF_EXTENTS = { x: 0.35, y: 0.6, z: 1.0 } as const;
-
-// Placeholder drive model until the bike controller exists: push along the body's forward axis, turn about Y.
-const DRIVE_ACCEL = 12; // m/s²
-const BRAKE_ACCEL = 20; // m/s²
-const TURN_RATE = 2.2; // rad/s at full steer
+/** Non-interpolated rider state for the HUD. */
+export interface RiderStatus {
+  forwardSpeed: number;
+  grounded: boolean;
+  crashed: boolean;
+  /** 0..1 of the recovery time elapsed while crashed. */
+  recovery: number;
+  nitro: { phase: NitroPhase; fraction: number };
+}
 
 const GRID_SPACING_X = 2.5;
 const GRID_SPACING_Z = 4;
@@ -44,23 +71,24 @@ const GRID_SPACING_Z = 4;
 export class Sim {
   readonly world: RAPIER.World;
   readonly rng: Rng;
-  readonly events = new EventQueue();
-  private readonly riders: RAPIER.RigidBody[] = [];
+  readonly map: StaticMap;
+  private readonly events = new EventQueue();
+  private readonly bikes: Bike[] = [];
+  private readonly bikeEvents: BikeEvent[] = [];
   private tickCount = 0;
 
   private constructor(options: SimOptions) {
     this.rng = new Rng(options.seed);
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.world.timestep = SIM_DT;
-    this.createGround();
-    for (let i = 0; i < options.riderCount; i++) this.spawnRider(i);
+    this.map = options.map ?? PROVING_GROUND;
+    buildMap(this.world, this.map);
+    options.bikes.forEach((stats, i) => this.spawnRider(i, stats));
   }
 
   /** Create a sim. Awaits the physics module on first use. */
   static async create(options: SimOptions): Promise<Sim> {
-    if (!Number.isInteger(options.riderCount) || options.riderCount < 1) {
-      throw new Error(`riderCount must be a positive integer, got ${options.riderCount}`);
-    }
+    if (options.bikes.length < 1) throw new Error('A sim needs at least one rider');
     await initPhysics();
     return new Sim(options);
   }
@@ -70,33 +98,79 @@ export class Sim {
   }
 
   get riderCount(): number {
-    return this.riders.length;
+    return this.bikes.length;
   }
 
   /** Advance one fixed step. `inputs[i]` drives rider i; missing entries mean no input. */
   step(inputs: readonly InputCommand[]): void {
-    for (let i = 0; i < this.riders.length; i++) {
-      const body = this.riders[i]!;
-      this.applyDrive(body, sanitizeInput(inputs[i] ?? NEUTRAL_INPUT));
+    for (let i = 0; i < this.bikes.length; i++) {
+      this.bikes[i]!.preStep(
+        this.world,
+        sanitizeInput(inputs[i] ?? NEUTRAL_INPUT),
+        this.bikeEvents,
+      );
+      this.flushBikeEvents(i);
     }
     this.world.step();
     this.tickCount++;
+    for (let i = 0; i < this.bikes.length; i++) {
+      this.bikes[i]!.postStep(this.bikeEvents);
+      this.flushBikeEvents(i);
+    }
   }
 
-  /** Copy rider transforms into `out` (reused when its size matches) for rendering or comparison. */
+  /** Copy rider transforms and visual state into `out` (reused when its size matches). */
   snapshot(out?: SimSnapshot): SimSnapshot {
-    const size = this.riders.length * SNAPSHOT_STRIDE;
+    const size = this.bikes.length * SNAPSHOT_STRIDE;
     const snap: SimSnapshot =
       out && out.riders.length === size ? out : { tick: 0, riders: new Float64Array(size) };
     snap.tick = this.tickCount;
-    for (let i = 0; i < this.riders.length; i++) {
-      const body = this.riders[i]!;
-      const t = body.translation();
-      const r = body.rotation();
-      const o = i * SNAPSHOT_STRIDE;
-      snap.riders.set([t.x, t.y, t.z, r.x, r.y, r.z, r.w], o);
+    for (let i = 0; i < this.bikes.length; i++) {
+      const bike = this.bikes[i]!;
+      const t = bike.body.translation();
+      const r = bike.body.rotation();
+      const [front, rear] = bike.wheels;
+      snap.riders.set(
+        [
+          t.x,
+          t.y,
+          t.z,
+          r.x,
+          r.y,
+          r.z,
+          r.w,
+          bike.lean,
+          bike.forkAngle,
+          bike.wheelAngle,
+          front.compression,
+          rear.compression,
+          bike.forwardSpeed,
+        ],
+        i * SNAPSHOT_STRIDE,
+      );
     }
     return snap;
+  }
+
+  riderStatus(riderId: number): RiderStatus {
+    const bike = this.bike(riderId);
+    return {
+      forwardSpeed: bike.forwardSpeed,
+      grounded: bike.grounded,
+      crashed: bike.crashed,
+      recovery: bike.crashed ? 1 - bike.crashTicksLeft / CRASH_RECOVERY_TICKS : 1,
+      nitro: { phase: bike.nitro.phase, fraction: bike.nitro.fraction },
+    };
+  }
+
+  /** Current stats of a rider's bike. */
+  stats(riderId: number): BikeStats {
+    return { ...this.bike(riderId).stats };
+  }
+
+  /** Replace a rider's stats (upgrades, live tuning). */
+  setStats(riderId: number, stats: BikeStats): void {
+    this.bike(riderId).setStats(stats);
   }
 
   drainEvents(): SimEvent[] {
@@ -108,53 +182,22 @@ export class Sim {
     this.world.free();
   }
 
-  private createGround(): void {
-    const ground = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0),
-    );
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(500, 0.5, 500).setFriction(0.9), ground);
+  private bike(riderId: number): Bike {
+    const bike = this.bikes[riderId];
+    if (!bike) throw new RangeError(`No rider ${riderId}`);
+    return bike;
   }
 
-  private spawnRider(index: number): void {
+  private spawnRider(index: number, stats: BikeStats): void {
     // Two-wide starting grid behind the origin, facing -Z.
     const x = (index % 2 === 0 ? -1 : 1) * (GRID_SPACING_X / 2);
     const z = Math.floor(index / 2) * GRID_SPACING_Z;
-    const desc = RAPIER.RigidBodyDesc.dynamic()
-      .setTranslation(x, RIDER_HALF_EXTENTS.y + 0.5, z)
-      .setLinearDamping(0.3)
-      .setAngularDamping(4)
-      .enabledRotations(false, true, false);
-    const body = this.world.createRigidBody(desc);
-    const { x: hx, y: hy, z: hz } = RIDER_HALF_EXTENTS;
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(hx, hy, hz).setDensity(150).setFriction(0.6),
-      body,
-    );
-    this.riders.push(body);
+    this.bikes.push(new Bike(this.world, stats, v3(x, Bike.spawnHeight(stats), z), 0));
     this.events.push({ type: 'riderSpawned', tick: this.tickCount, riderId: index });
   }
 
-  private applyDrive(body: RAPIER.RigidBody, input: InputCommand): void {
-    const mass = body.mass();
-    const q = body.rotation();
-    // Forward is the body's local -Z axis rotated into world space (yaw only: X/Z rotations are locked).
-    const fx = -2 * (q.x * q.z + q.w * q.y);
-    const fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
-    const v = body.linvel();
-    const forwardSpeed = v.x * fx + v.z * fz;
-
-    let accel = input.throttle * DRIVE_ACCEL;
-    if (input.brake > 0 && forwardSpeed > 0) {
-      // Never brake past zero in a single step.
-      accel -= Math.min(input.brake * BRAKE_ACCEL, forwardSpeed / SIM_DT);
-    }
-    if (accel !== 0) {
-      const j = accel * mass * SIM_DT;
-      body.applyImpulse({ x: fx * j, y: 0, z: fz * j }, true);
-    }
-
-    // Steering right (+1) turns clockwise seen from above, i.e. negative yaw rate.
-    const av = body.angvel();
-    body.setAngvel({ x: av.x, y: -input.steer * TURN_RATE, z: av.z }, true);
+  private flushBikeEvents(riderId: number): void {
+    for (const e of this.bikeEvents) this.events.push({ ...e, tick: this.tickCount, riderId });
+    this.bikeEvents.length = 0;
   }
 }

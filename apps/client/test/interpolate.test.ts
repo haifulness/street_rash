@@ -1,17 +1,41 @@
+import { SNAPSHOT, SNAPSHOT_STRIDE } from '@street-rash/sim';
 import { Object3D } from 'three';
 import { describe, expect, it } from 'vitest';
-import { applyInterpolated } from '../src/render/interpolate';
+import { applyInterpolatedPose, lerpField } from '../src/render/interpolate';
 
-describe('applyInterpolated', () => {
-  it('blends position and rotation between two snapshots', () => {
-    const s = Math.SQRT1_2;
-    const prev = { tick: 1, riders: new Float64Array([0, 0, 0, 0, 0, 0, 1]) };
-    // 90° about Y
-    const curr = { tick: 2, riders: new Float64Array([10, 2, -4, 0, s, 0, s]) };
+function snapshot(tick: number, riders: number[][]) {
+  const data = new Float64Array(riders.length * SNAPSHOT_STRIDE);
+  riders.forEach((r, i) => data.set(r, i * SNAPSHOT_STRIDE));
+  return { tick, riders: data };
+}
+
+const s = Math.SQRT1_2;
+// rider 0 moves and turns 90° about Y; rider 1 only changes lean
+const prev = snapshot(1, [
+  [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+  [5, 0, 0, 0, 0, 0, 1, 0.2, 0, 0, 0, 0, 0],
+]);
+const curr = snapshot(2, [
+  [10, 2, -4, 0, s, 0, s, 0, 0, 0, 0, 0, 0],
+  [5, 0, 0, 0, 0, 0, 1, 0.6, 0, 0, 0, 0, 0],
+]);
+
+describe('interpolation', () => {
+  it('blends a rider pose between two snapshots', () => {
     const obj = new Object3D();
-    applyInterpolated(prev, curr, 0.5, [obj]);
+    applyInterpolatedPose(prev, curr, 0.5, 0, obj);
     expect(obj.position.toArray()).toEqual([5, 1, -2]);
-    const angle = 2 * Math.acos(obj.quaternion.w);
-    expect(angle).toBeCloseTo(Math.PI / 4);
+    expect(2 * Math.acos(obj.quaternion.w)).toBeCloseTo(Math.PI / 4);
+  });
+
+  it('blends any snapshot field for the right rider', () => {
+    expect(lerpField(prev, curr, 0.25, 1, SNAPSHOT.LEAN)).toBeCloseTo(0.3);
+    expect(lerpField(prev, curr, 1, 0, SNAPSHOT.POS)).toBe(10);
+  });
+
+  it('leaves the object alone for a rider that does not exist', () => {
+    const obj = new Object3D();
+    applyInterpolatedPose(prev, curr, 0.5, 5, obj);
+    expect(obj.position.toArray()).toEqual([0, 0, 0]);
   });
 });

@@ -1,7 +1,13 @@
-export { Sim, initPhysics, SNAPSHOT_STRIDE, RIDER_HALF_EXTENTS } from './world';
-export type { SimOptions, SimSnapshot } from './world';
+export { Sim, initPhysics, SNAPSHOT, SNAPSHOT_STRIDE } from './world';
+export type { SimOptions, SimSnapshot, RiderStatus } from './world';
 export { FixedStepLoop } from './loop';
 export { Rng } from './rng';
 export { sanitizeInput } from './input';
 export { EventQueue } from './events';
 export type { SimEvent } from './events';
+export type { StaticMap, StaticShape } from './map';
+export { PROVING_GROUND } from './maps/proving-ground';
+export { Nitro } from './bike/nitro';
+export type { NitroPhase } from './bike/nitro';
+export { CRASH_RECOVERY_SEC } from './bike/crash';
+export { MOUNT_Y } from './bike/suspension';
