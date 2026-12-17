@@ -1,0 +1,17 @@
+/** Things that happened during a tick, for audio, HUD and effects to react to. */
+export type SimEvent = { type: 'riderSpawned'; tick: number; riderId: number };
+
+export class EventQueue {
+  private events: SimEvent[] = [];
+
+  push(event: SimEvent): void {
+    this.events.push(event);
+  }
+
+  /** Return and clear all queued events. */
+  drain(): SimEvent[] {
+    const out = this.events;
+    this.events = [];
+    return out;
+  }
+}

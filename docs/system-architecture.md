@@ -1,0 +1,317 @@
+# Street Rash — System Architecture
+
+> Working codename. The genre (street motorbike racing with melee combat) is fine; ship under an original title, logo, characters and art — do not borrow names, art or music from existing games in the genre.
+
+Status: Draft v1 · 2026-12-17
+
+## 1. Product Summary
+
+A browser-based 3D motorbike racing game. Eight riders race through ordinary town and city streets (not pro circuits) full of pedestrians, joggers, dogs, cows, shops, traffic and speed bumps. Riders swing a hand-held weapon at the nearest opponent. Players earn cash, buy bikes and upgrade components.
+
+### Decisions (confirmed with user)
+
+| Topic | Decision |
+|---|---|
+| Platform | Web browser, desktop first (keyboard) |
+| Opponents | 7 others; **single-player vs bots first**, online multiplayer added later |
+| Setting | **Mixed global** — each track a different real-world-inspired town |
+| Art | **Realistic everywhere**: bikes, riders, people, animals, vehicles and streets, built from real photo references with PBR materials and baked lighting; modelled in Blender, exported as glTF — see §9 and [bike-design.md](bike-design.md) |
+| Physics | Rapier (WASM) |
+| Progression | **Race winnings + accounts**, saved server-side |
+| Upgrades | Max **3 levels per component** |
+| Multiplayer fairness | All bikes use one identical "spec" stat profile online |
+| Controls | W accelerate · S brake/decelerate · A/D steer · Space swing · Enter nitro (cooldown) |
+
+## 2. Tech Stack
+
+| Layer | Choice | Why |
+|---|---|---|
+| Language | TypeScript (strict) everywhere | One language for client, sim, API, future game server |
+| Build | Vite + pnpm workspaces | Fast dev loop, native WASM support |
+| Rendering | Three.js PBR (`MeshStandard/PhysicalMaterial`), WebGPU renderer where supported, WebGL2 fallback | Mature glTF pipeline; WebGPU gives headroom for realistic scenes |
+| Lighting | Lightmaps + AO baked in Blender Cycles; HDRI sky/environment; one real-time sun with cascaded shadows for moving objects; light probes for dynamic objects | Realistic light at a cost browsers can afford |
+| Post-processing | Three.js TSL post-processing (`three/webgpu` `PostProcessing` + nodes): AgX tone mapping, GTAO, bloom, SMAA/TAA, light motion blur; each toggled by quality preset. Works on both WebGPU and the WebGL2 fallback (pmndrs `postprocessing` does not support `WebGPURenderer`) | Most of the "realistic" look comes from light and post-processing |
+| Texture & material sources | Own photos, Poly Haven / ambientCG (CC0) PBR materials and HDRIs, Substance-style tiling + trim sheets + decals | Licensed, consistent, reusable |
+| Characters | MPFB2 (MakeHuman for Blender; CC0 output) base humans, own rig; animal models built in Blender | Realistic people without licensing traps |
+| Physics | `@dimforge/rapier3d-compat` (client) → `@dimforge/rapier3d-deterministic` when multiplayer lands | Same API in browser and Node |
+| UI (menus, garage, HUD) | React + Zustand, DOM overlay above the canvas | Menus are forms/lists; keep them out of WebGL |
+| Audio | Web Audio API (thin wrapper) | Engine pitch follows RPM, positional SFX |
+| Assets | Blender 4.x → glTF 2.0 (`.glb`) → `gltf-transform` (meshopt + KTX2) | Small downloads, GPU-compressed textures |
+| API | Node 22 + Fastify | Accounts, economy, garage |
+| Auth | Better Auth (email + OAuth), cookie sessions | Standard, self-hosted |
+| DB | PostgreSQL + Drizzle ORM | Relational economy data, migrations |
+| Tests | Vitest (sim, API), Playwright (smoke) | Sim must be headless-testable |
+| Hosting | Client: static CDN (Cloudflare Pages / Vercel) · API: Fly.io/Railway · DB: Neon/managed PG | Cheap, scales later |
+
+## 3. Repository Layout
+
+```
+street_rash/
+├── apps/
+│   ├── client/            # Vite app: renderer, input, audio, UI, asset loading
+│   └── api/               # Fastify: auth, profile, economy, garage, race results
+├── packages/
+│   ├── sim/               # Pure game simulation: physics, bikes, combat, AI, race rules (no DOM, no Three.js)
+│   ├── shared/            # Types, stat tables, bike/weapon/upgrade catalogs, constants, zod schemas
+│   └── track-format/      # Track metadata schema + loader (checkpoints, racing line, spawns, ambient zones)
+├── assets/
+│   ├── blender/           # .blend sources (bikes/, riders/, weapons/, props/, tracks/)
+│   ├── references/        # Reference boards + SOURCES.md (photo links & licenses, not redistributed)
+│   └── scripts/           # Blender Python export scripts, gltf-transform pipeline
+├── docs/
+└── plans/
+```
+
+**The key boundary:** `packages/sim` owns all gameplay truth and runs headless. `apps/client` only reads sim state to draw it and feeds inputs in. This lets the same sim run inside a Node game server when multiplayer arrives, without rewriting gameplay.
+
+## 4. Runtime Architecture (single-player)
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    IN[Input: WASD / Space / Enter] --> CMD[InputCommand per tick]
+    CMD --> SIM
+    subgraph SIM[packages/sim · fixed 60 Hz]
+      PHY[Rapier world]
+      BIKE[Bike controllers x8]
+      CMB[Combat system]
+      AI[Bot drivers x7]
+      AMB[Ambient agents: traffic, peds, dogs, cows]
+      RACE[Race rules: laps, checkpoints, positions]
+    end
+    SIM -- snapshot --> REN[Three.js renderer + interpolation]
+    SIM -- events --> AUD[Audio]
+    SIM -- events --> HUD[React HUD]
+    UI[React menus / garage]
+  end
+  UI <-- HTTPS JSON --> API[Fastify API]
+  SIM -- race result --> API
+  API <--> DB[(PostgreSQL)]
+```
+
+### 4.1 Game loop
+
+- **Fixed timestep 60 Hz** for sim (accumulator pattern); render at display rate with interpolation between the last two sim states.
+- Each tick: collect `InputCommand { throttle, brake, steer, swing, nitro }` for every rider (human from keyboard, bots from AI) → apply bike forces → combat → ambient agents → `world.step()` → race rules → emit events (`hit`, `knockdown`, `lapComplete`, `finish`, `crash`).
+- Sim is driven only by inputs + seed, so it is replayable (debug replays now, netcode later).
+
+### 4.2 Entity model
+
+Plain ECS-lite: typed arrays/maps of components keyed by entity id inside `sim`, no heavy ECS library.
+
+| Entity | Key components |
+|---|---|
+| Rider+Bike | rigid body, `BikeStats`, `BikeState` (speed, lean, nitro charge/cooldown), `RiderState` (health, weapon, knocked-down timer), `RaceProgress` |
+| Ambient vehicle | kinematic body, lane-spline follower |
+| Pedestrian / jogger / dog / cow | kinematic body (dynamic on impact), behaviour state machine |
+| Static prop | fixed collider from track collision mesh |
+| Speed bump | fixed collider + tagged sensor (for SFX/suspension kick) |
+
+## 5. Bike Physics (Rapier)
+
+Arcade-feel, not a simulator. One **dynamic rigid body** per bike (capsule/box compound for chassis + rider) plus **two wheel raycasts** (front/rear) for ground contact and suspension.
+
+- **Suspension:** per-wheel spring-damper force from raycast hit distance — gives speed-bump kicks and airtime naturally.
+- **Drive/brake:** force along the bike's forward vector at the rear contact, capped by `topSpeed`; drag + rolling resistance.
+- **Steering:** yaw torque scaled by speed and `handling`; visual **lean** is computed (target lean ∝ steer × speed) and applied to the render model and rider pose, not to the physics body — keeps the bike from falling over.
+- **Upright stabilisation:** angular constraint (lock X/Z rotation with soft spring) while riding; released on knockdown so the rider ragdolls/tumbles.
+- **Grip:** lateral velocity damping scaled by tire grip; surfaces (asphalt, cobble, dirt) tagged on colliders modify grip.
+- **Nitro (Enter):** while active, +thrust and +top speed for `nitroDuration`; then `nitroCooldown` starts. Values come from stats.
+- **Collisions:** contact force events above a threshold against walls, vehicles, cows or pedestrians → `crash` (knockdown). Side-swipes between bikes push, not crash.
+
+## 6. Combat
+
+### 6.1 Weapons
+
+All weapons share one shape class (a held, one-handed club-like object) so a single swing animation and hitbox fit all of them.
+
+| Weapon | Reach | Damage | Swing time | Cooldown | Durability |
+|---|---|---|---|---|---|
+| Bare hand | short | low | fast | short | ∞ |
+| Glass bottle | short+ | medium | fast | short | breaks after N hits → bare hand |
+| Bat | long | high | slow | long | ∞ |
+| (later) pipe, rolled newspaper, baguette, etc. | data-driven | | | | |
+
+Weapon definitions live in `packages/shared/catalog/weapons.ts`; adding a weapon is data + a Blender model.
+
+### 6.2 Swing side rule
+
+On **Space**, if the weapon is off cooldown:
+
+1. Find the **closest opponent** (other riders only) within a search radius (e.g. 8 m).
+2. `side = sign(dot(opponent.pos − me.pos, me.right))` → swing **left** or **right**.
+3. If no opponent is in the radius, swing to the side of the closest opponent anyway (or right if nobody is near) — the swing still plays and can miss.
+4. During the swing's active frames (e.g. 120–260 ms into the animation), the sim runs a **Rapier shape cast** (capsule along the weapon arc) on that side. First rider hit takes damage, a lateral impulse and a short wobble; heavy hits on low health cause a knockdown.
+
+### 6.3 Health & knockdown
+
+- Rider `health` 0–100. Weapon hits and hard crashes reduce it.
+- **Knockdown** (from crash or health ≤ 0): stabiliser released, rider tumbles, after ~2.5 s the rider respawns on the racing line slightly behind the crash point with partial health.
+- Optional disarm: knocking down a rider has a chance to drop their weapon for pickup (open question — see §12).
+
+### 6.4 Ambient creatures and people
+
+Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (step back, jump aside, cows stay stubborn), and riding into them crashes **the rider**. No reward for hitting them. Weapon shape casts ignore them.
+
+## 7. Bots (AI)
+
+- Each track exports a **racing line spline** + lane offsets.
+- Bot steering: pure-pursuit on a look-ahead point on the spline at a per-bot lateral offset; PID on speed toward a target speed from upcoming curvature.
+- **Obstacle avoidance:** 3 forward raycasts shift the lateral offset around traffic/cows/bumps.
+- **Combat brain:** swing when an opponent is within reach on one side; per-bot aggression and accuracy.
+- **Personality per bot:** skill (0–1), aggression, nitro habit. Mild rubber-banding (difficulty setting).
+
+## 8. Ambient World ("living street")
+
+- **Traffic:** cars, scooters, tuk-tuks, trucks on lane splines (both directions), kinematic; pooled.
+- **Pedestrians / joggers:** sidewalk splines; occasional scripted crossings at crossing zones.
+- **Dogs:** idle near shops, sometimes chase passing bikes for a few metres.
+- **Cows (on some tracks):** stand or amble across road segments; heavy, immovable for bikes.
+- **Speed bumps:** fixed colliders authored in Blender.
+- **Simulation LOD:** full behaviour within ~150 m of the player; frozen/hidden beyond; pooled instances to keep GC and draw calls low.
+- Spawn zones, densities and agent types are authored per track as metadata (§9.3).
+
+## 9. Asset Pipeline (Blender)
+
+### 9.1 Art direction
+
+**Realistic, grounded, slightly graded for readability.** Everything, from bikes and riders to street surfaces and cows, is modelled at real scale with physically based (PBR) materials, so the game should look like a real street on a real day.
+
+- **Bikes:** original designs from real-world classes ([bike-design.md](bike-design.md)).
+- **Streets:** modular kits per track (façade modules, sidewalks, kerbs, road pieces) textured with **trim sheets** and tiling PBR materials, then made specific with **decals** (grime, cracks, puddles, oil stains, posters, shop signs in fictional names) and vertex-painted blending (dust, wetness).
+- **People:** MPFB2 base humans with varied body types, clothing per region, shared skeleton; riders, pedestrians and joggers share one rig.
+- **Animals:** dogs and cows modelled and rigged in Blender with small hand-keyed sets (idle, walk, trot/run, flee, flinch).
+- **Vehicles:** cars, trucks, tuk-tuks, buses as realistic but original models (no real brand logos).
+- **Light:** each track has one time of day (e.g. Old Quarter late afternoon), baked lightmaps for static geometry, a matching HDRI, and a real-time sun for moving objects.
+- **Readability:** keep gameplay readable despite realism: rider outlines/name tags, slightly brighter bikes than the background, colour-graded LUT per track.
+
+Each track's look comes from a **reference board** built from real photos of that kind of street (Wikimedia Commons, Mapillary, Flickr CC, own photos), recorded in `assets/references/<track>/SOURCES.md`. Photos guide modelling; they become textures **only** when the license allows it (CC0 / own photos preferred).
+
+### 9.2 Budgets
+
+| Asset | Tris (LOD0) | Textures |
+|---|---|---|
+| Bike | ≤ 20k (LOD1 ≤ 8k, LOD2 ≤ 2.5k) | 1 × 2048 PBR atlas + paint mask, KTX2 |
+| Rider (rigged) | ≤ 25k (LOD1 ≤ 10k, LOD2 ≤ 3k) | 2048 body + 2048 outfit PBR sets, swappable outfits |
+| Weapon | ≤ 3k | 512–1024 PBR |
+| Pedestrian (rigged) | ≤ 15k (LOD1 ≤ 5k, far: impostor / VAT crowd) | shared 2048 PBR outfit atlases |
+| Dog / cow (rigged) | ≤ 12k (LOD1 ≤ 4k) | 2048 PBR (fur/hide) |
+| Car / truck / tuk-tuk | ≤ 30k (LOD1 ≤ 10k, LOD2 ≤ 2k) | 2048 PBR atlas + paint mask |
+| Track chunk | ≤ 1.5M tris per visible area (after LOD/culling) | trim sheets + tiling sets (2048), decals atlas, lightmaps (2048–4096 per chunk), KTX2 |
+| Download | ≤ 40 MB to reach the garage; each track ≤ 150 MB compressed, streamed by chunk | Cache API / Service Worker for repeat visits |
+
+Frame targets (with quality presets):
+
+| Preset | Target hardware | Target |
+|---|---|---|
+| High | Mid-range discrete GPU (e.g. RTX 3060 class) or Apple M2/M3 | 60 fps at 1440p, full post FX |
+| Medium | Apple M1 / recent laptop GPU | 60 fps at 1080p, reduced shadows/AO |
+| Low | Integrated GPU (Intel Iris Xe class) | 60 fps at dynamic resolution ~720p, no AO, short draw distance, fewer agents |
+
+Budgets: ≤ 800 draw calls on High (WebGPU), ≤ 400 on Low; `InstancedMesh`/`BatchedMesh` for repeated props; 3 LOD levels for every agent and vehicle; impostors for far buildings and crowds; frustum + distance culling per chunk; dynamic resolution scaling to hold frame rate.
+
+### 9.3 Naming conventions & export
+
+- `*_col` meshes → exported as **collision** geometry (not rendered); simplified convex/trimesh.
+- Empties with custom properties export as glTF `extras` and become track metadata:
+  - `checkpoint_##`, `spawn_##` (8 grid slots), `racingline` (curve), `lane_##`, `sidewalk_##`, `crossing_##`, `cowzone_##`, `bump_##`.
+- Riders: one shared armature; three seat-pose sets (`upright`, `sport_tuck`, `cruiser`) chosen by bike class, each with `ride_idle`, `lean_L/R`, `nitro`; `swing_L`/`swing_R` are additive upper-body actions that layer on any pose; plus `fall`, `bail_getup`.
+- Bikes: separate nodes for `wheel_F`, `wheel_R`, `fork`, `handlebar`, `swingarm`, plus `socket_rider` / `socket_weapon_L/R` empties; wheel node positions give wheelbase and wheel radius to the physics; per-component meshes so visual upgrades can swap parts (`exhaust_L0..L3`, `tyre_L0..L3`, …). Full list in [bike-design.md §5](bike-design.md).
+- `assets/scripts/export_all.py` (Blender headless) → `.glb`; `pnpm assets:build` runs `gltf-transform` (dedup, meshopt, KTX2) → `apps/client/public/assets/`.
+- `packages/track-format` parses `extras` into a typed `TrackMeta` validated with zod at load time.
+
+## 10. Progression & Economy
+
+### 10.1 Bikes and components
+
+Eleven bikes across real-world classes, from a 110 cc underbone starter to a 1000 cc supersport ([roster](bike-design.md#2-roster)). Each bike has base stats; each component adds a level bonus, **max level 3**.
+
+| Component | Affects |
+|---|---|
+| Engine | acceleration, top speed |
+| Gearbox | acceleration curve |
+| Tires | grip, handling |
+| Brakes | braking |
+| Suspension | bump/landing stability, handling on rough surfaces |
+| Nitro kit | nitro thrust, cooldown |
+| Frame/armor (optional) | max health / crash resistance |
+
+Final stats = `base[bike] + Σ component[level]`, computed in `packages/shared` so client, API and future server agree. In **multiplayer** the sim ignores the owned bike and uses `SPEC_STATS` (cosmetics such as model/paint still apply).
+
+### 10.2 Earning
+
+Cash from finish position + knockdowns + clean-lap bonus. Upgrade prices rise per level. Bikes unlock by purchase.
+
+### 10.3 Trust model (single-player)
+
+Single-player races run in the browser, so results cannot be fully trusted. Mitigations until server-authoritative multiplayer exists:
+
+- API recomputes payout from a minimal result (`trackId, position, knockdowns, raceTimeMs, seed`), never accepts a cash amount from the client.
+- Sanity limits: min plausible race time per track, max knockdowns, payout cap per race, rate limit per account.
+- Optional later: submit input log + seed and re-simulate server-side (the deterministic sim makes this possible).
+
+## 11. Backend API
+
+Fastify, JSON, cookie session (Better Auth).
+
+| Method | Route | Purpose |
+|---|---|---|
+| * | `/auth/*` | Sign up / in / out (Better Auth) |
+| GET | `/me` | Profile, cash, selected bike, settings |
+| GET | `/catalog` | Bikes, components, prices, weapons (versioned) |
+| GET | `/garage` | Owned bikes + component levels |
+| POST | `/garage/bikes/:bikeId/buy` | Buy bike (transactional) |
+| POST | `/garage/bikes/:bikeId/upgrade` | `{ component }` → level+1, ≤ 3 |
+| POST | `/garage/select` | Select active bike |
+| POST | `/races` | Submit race result → payout |
+| GET | `/races/recent` | History |
+
+### Data model (PostgreSQL)
+
+```
+users(id, email, display_name, created_at)            -- managed by Better Auth tables
+profiles(user_id PK/FK, cash, selected_bike_id, settings jsonb)
+owned_bikes(id, user_id, bike_id, paint, created_at, UNIQUE(user_id, bike_id))
+bike_components(owned_bike_id, component, level CHECK (level BETWEEN 0 AND 3), PK(owned_bike_id, component))
+race_results(id, user_id, track_id, position, knockdowns, race_time_ms, payout, seed, created_at)
+wallet_ledger(id, user_id, delta, reason, ref_id, created_at)   -- every cash change is a ledger row
+```
+
+Purchases/upgrades run in one transaction: check cash → insert ledger row → update cash/level.
+
+## 12. Future Multiplayer (designed for, not built in v1)
+
+- Node **game server** (Colyseus or plain `ws`) runs `packages/sim` with `rapier3d-deterministic` at 60 Hz; one room = one race of up to 8 (empty seats filled by bots).
+- Clients send `InputCommand`s (tick-stamped); server broadcasts snapshots at 20–30 Hz.
+- Client **predicts its own bike** and reconciles; other riders are interpolated ~100 ms behind.
+- Weapon hits resolved server-side with lag compensation (rewind rider positions to the attacker's view tick).
+- Sim uses `SPEC_STATS` for all bikes. Race results are authoritative → payout trusted.
+- Matchmaking via API (`POST /matchmaking`) → room assignment.
+
+What v1 must already respect so this works later: sim has no DOM/Three.js imports; all randomness from a seeded RNG; inputs are the only way to drive riders; fixed timestep.
+
+## 13. Track Lineup (mixed global, realistic)
+
+| # | Track | Inspiration | Signature hazards |
+|---|---|---|---|
+| 1 | Old Quarter Run | Vietnamese town (shophouses, street vendors) | dense scooter traffic, vendor carts, speed bumps, dogs |
+| 2 | Village Highway | North Indian village road | cows, tuk-tuks, trucks, potholes |
+| 3 | Maple Suburbs | US suburb | joggers, SUVs, mailboxes, speed humps, sprinklers |
+| 4 | Hilltop Old Town | Mediterranean hill town | cobblestone (low grip), narrow alleys, café tables, Vespas |
+| 5 | (later) Market Loop | Latin American pueblo | market stalls, buses, chickens |
+
+v1 ships track 1; others follow once the pipeline is proven.
+
+## 14. Open Questions
+
+1. Weapon acquisition: fixed loadout chosen in the garage, picked up on track, or stolen on knockdown?
+2. Can bots/players be knocked off for good (DNF), or always respawn?
+3. Mobile/touch and gamepad support — when?
+4. Monetization (none / cosmetics only)?
+
+## 15. Security & Privacy
+
+- Server never trusts client cash/stat values; all prices/stats from server catalog.
+- Rate limits on `/races` and auth routes; CSRF protection on cookie sessions.
+- Secrets only in environment variables; `.env` never committed.
+- Store minimal personal data (email, display name).
