@@ -3,7 +3,9 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**'] },
+  {
+    ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**'],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -15,7 +17,15 @@ export default tseslint.config(
     },
   },
   { files: ['apps/client/**/*.ts'], languageOptions: { globals: globals.browser } },
-  { files: ['apps/api/**/*.ts', '*.js'], languageOptions: { globals: globals.node } },
+  {
+    files: [
+      'apps/api/**/*.ts',
+      'apps/client/vite.config.ts',
+      '*.js',
+      'assets/scripts/**/*.{mjs,ts}',
+    ],
+    languageOptions: { globals: globals.node },
+  },
   {
     // The simulation must run headless (tests, future game server) and replay exactly from seed + inputs.
     files: ['packages/sim/**/*.ts', 'packages/shared/**/*.ts'],

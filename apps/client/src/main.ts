@@ -9,6 +9,7 @@ import { FixedStepLoop, Sim } from '@street-rash/sim';
 import { Vector3 } from 'three';
 import { createTuningPanel } from './dev/tuning-panel';
 import { Keyboard } from './input/keyboard';
+import { AssetLibrary } from './render/assets';
 import { BikeView } from './render/bike-view';
 import { ChaseCamera } from './render/chase-camera';
 import { createMapView } from './render/map-view';
@@ -46,12 +47,17 @@ async function main(): Promise<void> {
   const view = await createView(canvas);
   view.scene.add(createMapView(sim.map));
 
+  // Blender models where built (pnpm assets:build); other bikes keep their placeholder.
+  const assets = await AssetLibrary.create(view.renderer);
+  const rider = await assets.tryLoad('riders/rider.glb');
+  const bikeModels = await Promise.all(bikeIds.map((id) => assets.tryLoad(`bikes/${id}.glb`)));
   const bikes = bikeIds.map((id, i) => {
     const bike = new BikeView(
       i,
       sim.stats(i),
       getBike(id),
       i === PLAYER ? PLAYER_COLOR : OPPONENT_COLORS[i - 1]!,
+      { bike: bikeModels[i], rider, outfit: i },
     );
     view.scene.add(bike.root);
     return bike;
@@ -93,7 +99,10 @@ async function main(): Promise<void> {
       if (e.type === 'respawn' && e.riderId === PLAYER) chase.snap();
     }
 
-    for (const bike of bikes) bike.update(prev, curr, alpha);
+    for (const bike of bikes) {
+      bike.update(prev, curr, alpha);
+      bike.tick(paused ? 0 : frameSeconds, view.camera);
+    }
     const status = sim.riderStatus(PLAYER);
     const player = bikes[PLAYER]!.root;
     chase.update(

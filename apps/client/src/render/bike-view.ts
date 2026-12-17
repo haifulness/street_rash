@@ -1,15 +1,23 @@
 import type { BikeModel, BikeStats } from '@street-rash/shared';
 import { MOUNT_Y, SNAPSHOT, type SimSnapshot } from '@street-rash/sim';
 import {
+  AnimationMixer,
   BoxGeometry,
+  Color,
   CylinderGeometry,
   Group,
   Mesh,
   MeshStandardMaterial,
+  Quaternion,
   SphereGeometry,
   TorusGeometry,
+  Vector3,
   type ColorRepresentation,
+  type Material,
+  type Object3D,
 } from 'three';
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { assetRoot, instantiate, LodSwitch } from './assets';
 import { applyInterpolatedPose, lerpField } from './interpolate';
 
 const tyre = new MeshStandardMaterial({ color: 0x1b1b1b, roughness: 0.9 });
@@ -20,43 +28,260 @@ const riderMat = new MeshStandardMaterial({ color: 0x2c3440, roughness: 0.8 });
 /** Rider torso pitch forward (rad) per seat pose. */
 const TORSO_PITCH = { upright: 0.15, sport_tuck: 0.75, cruiser: -0.1 } as const;
 
+/** Share of suspension travel used at rest; the model's wheels sit there in its rest pose. */
+const REST_SAG = 0.4;
+
+/** Optional Blender models; without `bike` the view is built from primitives. */
+export interface BikeModels {
+  bike?: GLTF | undefined;
+  rider?: GLTF | undefined;
+  /** Index into the rider model's `outfits` extra. */
+  outfit?: number;
+}
+
+/** Physics state a bike's moving parts follow. Angles in radians, compressions in metres. */
+interface PartsPose {
+  fork: number;
+  spin: number;
+  compressionFront: number;
+  compressionRear: number;
+}
+
+interface BikeParts {
+  pose(p: PartsPose): void;
+  tick(dt: number, cameraDistance: number): void;
+}
+
 /**
- * Placeholder bike + rider built from the bike's real dimensions, until the Blender models exist.
- * The root follows the physics body; lean, fork steering, wheel spin and suspension are visual.
+ * A bike and rider following the physics body. Lean, fork steering, wheel spin and suspension are
+ * visual only. Uses the Blender model when one is built for this bike, else a primitive placeholder.
  */
 export class BikeView {
   readonly root = new Group();
   /** Rolls around the tyre contact line, so leaning looks like leaning, not tipping at the hip. */
   private readonly lean = new Group();
-  private readonly front = new Group();
-  private readonly fork = new Group();
-  private readonly frontWheel: Mesh;
-  private readonly rearWheel: Mesh;
-  private readonly rear = new Group();
-  private readonly groundY: number;
+  private readonly parts: BikeParts;
+  private readonly pose: PartsPose = { fork: 0, spin: 0, compressionFront: 0, compressionRear: 0 };
+  private readonly worldPos = new Vector3();
 
   constructor(
     private readonly index: number,
+    stats: BikeStats,
+    model: BikeModel,
+    color: ColorRepresentation,
+    models: BikeModels = {},
+  ) {
+    // Ground level in body space when the suspension sits at REST_SAG.
+    const groundY =
+      MOUNT_Y -
+      stats.suspensionTravel * (1 - REST_SAG) -
+      Math.max(stats.wheelRadiusFront, stats.wheelRadiusRear);
+    this.root.add(this.lean);
+    this.lean.position.y = groundY;
+    this.parts = models.bike
+      ? new ModelParts(
+          this.lean,
+          stats,
+          model,
+          color,
+          models.bike,
+          models.rider,
+          models.outfit ?? 0,
+        )
+      : new PlaceholderParts(this.lean, groundY, stats, model, color);
+  }
+
+  update(prev: SimSnapshot, curr: SimSnapshot, alpha: number): void {
+    const i = this.index;
+    applyInterpolatedPose(prev, curr, alpha, i, this.root);
+    // Positive lean = right; rolling right about the forward (-Z) axis is a negative Z rotation.
+    this.lean.rotation.z = -lerpField(prev, curr, alpha, i, SNAPSHOT.LEAN);
+    this.pose.fork = lerpField(prev, curr, alpha, i, SNAPSHOT.FORK);
+    this.pose.spin = lerpField(prev, curr, alpha, i, SNAPSHOT.WHEEL_ANGLE);
+    this.pose.compressionFront = lerpField(prev, curr, alpha, i, SNAPSHOT.COMPRESSION_FRONT);
+    this.pose.compressionRear = lerpField(prev, curr, alpha, i, SNAPSHOT.COMPRESSION_REAR);
+    this.parts.pose(this.pose);
+  }
+
+  /** Per-frame work independent of the sim: rider animation and level of detail. */
+  tick(dt: number, camera: Object3D): void {
+    this.root.getWorldPosition(this.worldPos);
+    this.parts.tick(dt, this.worldPos.distanceTo(camera.position));
+  }
+}
+
+const Y = new Vector3(0, 1, 0);
+const X = new Vector3(1, 0, 0);
+
+/** Drives the named nodes of a Blender bike (docs/art-guide.md) and seats the rider model on it. */
+class ModelParts implements BikeParts {
+  private readonly fork: Object3D;
+  private readonly forkLower: Object3D;
+  private readonly swingarm: Object3D;
+  private readonly wheelF: Object3D;
+  private readonly wheelR: Object3D;
+  private readonly rest: Record<'fork' | 'swingarm' | 'wheelF' | 'wheelR', Quaternion>;
+  private readonly forkLowerRestY: number;
+  private readonly cosRake: number;
+  private readonly swingarmLength: number;
+  private readonly restCompressionFront: number;
+  private readonly restCompressionRear: number;
+  private readonly frontSpinRatio: number;
+  private readonly lods: LodSwitch[] = [];
+  private readonly mixer: AnimationMixer | undefined;
+  private readonly q = new Quaternion();
+
+  constructor(
+    parent: Object3D,
+    stats: BikeStats,
+    model: BikeModel,
+    color: ColorRepresentation,
+    bikeGltf: GLTF,
+    riderGltf: GLTF | undefined,
+    outfit: number,
+  ) {
+    const scene = instantiate(bikeGltf);
+    const root = assetRoot(scene);
+    parent.add(scene);
+    const node = (name: string): Object3D => {
+      const n = root.getObjectByName(name);
+      if (!n) throw new Error(`${model.id}: model has no "${name}" node`);
+      return n;
+    };
+    this.fork = node('fork');
+    this.forkLower = node('fork_lower');
+    this.swingarm = node('swingarm');
+    this.wheelF = node('wheel_F');
+    this.wheelR = node('wheel_R');
+    this.rest = {
+      fork: this.fork.quaternion.clone(),
+      swingarm: this.swingarm.quaternion.clone(),
+      wheelF: this.wheelF.quaternion.clone(),
+      wheelR: this.wheelR.quaternion.clone(),
+    };
+    this.forkLowerRestY = this.forkLower.position.y;
+    // The fork node's +Y is the steering axis, tilted back by the rake.
+    this.cosRake = Math.cos(2 * Math.acos(Math.min(1, Math.abs(this.rest.fork.w))));
+    this.swingarmLength = this.wheelR.position.length();
+    const maxR = Math.max(stats.wheelRadiusFront, stats.wheelRadiusRear);
+    const sag = stats.suspensionTravel * REST_SAG;
+    this.restCompressionFront = sag + stats.wheelRadiusFront - maxR;
+    this.restCompressionRear = sag + stats.wheelRadiusRear - maxR;
+    this.frontSpinRatio = stats.wheelRadiusRear / stats.wheelRadiusFront;
+
+    const paint = new MeshStandardMaterial();
+    root.traverse((n) => {
+      if (n.name.startsWith('upgrade_')) n.visible = false; // no upgrades fitted yet
+      if (!(n instanceof Mesh)) return;
+      n.castShadow = true;
+      const mat = n.material as Material;
+      if (mat.name === 'M_paint' && mat instanceof MeshStandardMaterial) {
+        paint.copy(mat);
+        paint.color.set(color);
+        n.material = paint;
+      }
+    });
+    this.lods.push(new LodSwitch(root));
+
+    if (riderGltf) {
+      const riderScene = instantiate(riderGltf);
+      const rider = assetRoot(riderScene);
+      // Seat the rider's root on the socket; its own facing rotation stays.
+      node('socket_seat').add(rider);
+      rider.position.set(0, 0, 0);
+      dressRider(rider, outfit);
+      this.lods.push(new LodSwitch(rider));
+      const clip = riderGltf.animations.find((a) => a.name === model.seatPose);
+      if (clip) {
+        this.mixer = new AnimationMixer(rider);
+        this.mixer.clipAction(clip).play();
+      }
+    }
+  }
+
+  pose(p: PartsPose): void {
+    // Steering: positive fork angle turns the front wheel right (about the steering axis).
+    this.fork.quaternion.copy(this.rest.fork).multiply(this.q.setFromAxisAngle(Y, -p.fork));
+    // Front suspension slides the lower fork along the steering axis.
+    const df = p.compressionFront - this.restCompressionFront;
+    this.forkLower.position.y = this.forkLowerRestY + df / this.cosRake;
+    // Rear suspension swings the arm about its pivot so the axle rises by the compression change.
+    const dr = p.compressionRear - this.restCompressionRear;
+    const s = Math.max(-1, Math.min(1, dr / this.swingarmLength));
+    this.swingarm.quaternion
+      .copy(this.q.setFromAxisAngle(X, -Math.asin(s)))
+      .multiply(this.rest.swingarm);
+    // Rolling forward (-Z) turns the wheels about -X.
+    const spin = -p.spin;
+    this.wheelR.quaternion.copy(this.rest.wheelR).multiply(this.q.setFromAxisAngle(X, spin));
+    this.wheelF.quaternion
+      .copy(this.rest.wheelF)
+      .multiply(this.q.setFromAxisAngle(X, spin * this.frontSpinRatio));
+  }
+
+  tick(dt: number, cameraDistance: number): void {
+    this.mixer?.update(dt);
+    for (const lod of this.lods) lod.update(cameraDistance);
+  }
+}
+
+interface Outfit {
+  jacket: number[];
+  pants: number[];
+  gloves: number[];
+  boots: number[];
+  helmet: number[];
+}
+
+/** Gives this rider its own copies of the outfit materials, coloured from the model's outfit presets. */
+export function dressRider(rider: Object3D, outfit: number): void {
+  const outfits = (rider.userData['outfits'] as Outfit[] | undefined) ?? [];
+  const preset = outfits.length ? outfits[outfit % outfits.length] : undefined;
+  const copies = new Map<Material, Material>();
+  rider.traverse((n) => {
+    if (!(n instanceof Mesh)) return;
+    n.castShadow = true;
+    // Skinned bounds are the bind pose; the seated pose can leave them, so never cull.
+    n.frustumCulled = false;
+    if (!preset) return;
+    const mat = n.material as Material;
+    let copy = copies.get(mat);
+    if (!copy) {
+      copy = mat.clone();
+      const slot = mat.name.replace(/^M_/, '') as keyof Outfit;
+      const rgb = preset[slot];
+      if (rgb && copy instanceof MeshStandardMaterial)
+        copy.color = new Color().setRGB(rgb[0]!, rgb[1]!, rgb[2]!);
+      copies.set(mat, copy);
+    }
+    n.material = copy;
+  });
+}
+
+/** Primitive stand-in built from the bike's real dimensions, for bikes without a model yet. */
+class PlaceholderParts implements BikeParts {
+  private readonly front = new Group();
+  private readonly fork = new Group();
+  private readonly rear = new Group();
+  private readonly frontWheel: Mesh;
+  private readonly rearWheel: Mesh;
+
+  constructor(
+    lean: Object3D,
+    groundY: number,
     private readonly stats: BikeStats,
     model: BikeModel,
     color: ColorRepresentation,
   ) {
     const paint = new MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.3 });
     const half = stats.wheelbase / 2;
-    const rF = stats.wheelRadiusFront;
-    const rR = stats.wheelRadiusRear;
-    // Ground level in body space when the suspension is at rest-ish.
-    this.groundY = MOUNT_Y - stats.suspensionTravel * 0.6 - Math.max(rF, rR);
-
-    this.root.add(this.lean);
-    this.lean.position.y = this.groundY;
     const body = new Group();
-    body.position.y = -this.groundY;
-    this.lean.add(body);
+    body.position.y = -groundY;
+    lean.add(body);
 
     // Wheels
-    this.frontWheel = wheelMesh(rF);
-    this.rearWheel = wheelMesh(rR);
+    this.frontWheel = wheelMesh(stats.wheelRadiusFront);
+    this.rearWheel = wheelMesh(stats.wheelRadiusRear);
     this.front.position.z = -half;
     this.rear.position.z = half;
     this.front.add(this.fork);
@@ -107,22 +332,18 @@ export class BikeView {
     body.add(rider);
   }
 
-  update(prev: SimSnapshot, curr: SimSnapshot, alpha: number): void {
-    const i = this.index;
-    applyInterpolatedPose(prev, curr, alpha, i, this.root);
-    // Positive lean = right; rolling right about the forward (-Z) axis is a negative Z rotation.
-    this.lean.rotation.z = -lerpField(prev, curr, alpha, i, SNAPSHOT.LEAN);
-    this.fork.rotation.y = -lerpField(prev, curr, alpha, i, SNAPSHOT.FORK);
-    const spin = -lerpField(prev, curr, alpha, i, SNAPSHOT.WHEEL_ANGLE);
+  pose(p: PartsPose): void {
+    this.fork.rotation.y = -p.fork;
+    const spin = -p.spin;
     this.frontWheel.rotation.x = spin * (this.stats.wheelRadiusRear / this.stats.wheelRadiusFront);
     this.rearWheel.rotation.x = spin;
     // Wheel centre sits (travel - compression) below the mount.
     const travel = this.stats.suspensionTravel;
-    this.front.position.y =
-      MOUNT_Y - (travel - lerpField(prev, curr, alpha, i, SNAPSHOT.COMPRESSION_FRONT));
-    this.rear.position.y =
-      MOUNT_Y - (travel - lerpField(prev, curr, alpha, i, SNAPSHOT.COMPRESSION_REAR));
+    this.front.position.y = MOUNT_Y - (travel - p.compressionFront);
+    this.rear.position.y = MOUNT_Y - (travel - p.compressionRear);
   }
+
+  tick(): void {}
 }
 
 function wheelMesh(radius: number): Mesh {

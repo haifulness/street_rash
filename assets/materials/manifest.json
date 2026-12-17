@@ -1,0 +1,17 @@
+{
+  "source": "https://polyhaven.com (CC0)",
+  "resolution": "2k",
+  "textures": {
+    "asphalt": "asphalt_01",
+    "sidewalk_concrete": "concrete_floor_worn_001",
+    "plaster_beige": "beige_wall_001",
+    "plaster_grey": "plastered_wall",
+    "corrugated_iron": "corrugated_iron",
+    "rusty_metal": "rusty_metal_02",
+    "fabric_denim": "denmin_fabric_02",
+    "leather": "brown_leather"
+  },
+  "hdris": {
+    "street_day": "wide_street_01"
+  }
+}

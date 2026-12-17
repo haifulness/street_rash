@@ -1,0 +1,13 @@
+{
+  "$comment": "Triangle and texture budgets per asset type (docs/art-guide.md). lod0 counts every mesh shown at full detail: *_lod0 plus meshes without a LOD suffix.",
+  "bike": { "lod0": 20000, "lod1": 8000, "lod2": 2500, "texture": 2048 },
+  "rider": { "lod0": 25000, "lod1": 10000, "lod2": 3000, "texture": 2048 },
+  "weapon": { "lod0": 3000, "texture": 1024 },
+  "agent": { "lod0": 15000, "lod1": 5000, "texture": 2048 },
+  "agent_dog": { "lod0": 12000, "lod1": 4000, "texture": 2048 },
+  "agent_cow": { "lod0": 12000, "lod1": 4000, "texture": 2048 },
+  "car": { "lod0": 30000, "lod1": 10000, "lod2": 2000, "texture": 2048 },
+  "prop": { "lod0": 20000, "lod1": 8000, "texture": 2048 },
+  "lookdev": { "lod0": 1500000, "texture": 4096 },
+  "download": { "garageMiB": 40 }
+}
