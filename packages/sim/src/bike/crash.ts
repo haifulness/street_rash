@@ -6,8 +6,11 @@ const MAX_UPRIGHT_TILT_COS = Math.cos((65 * Math.PI) / 180);
 /** How often the last good riding spot (where a lost bike is brought back) is refreshed. */
 export const SAFE_POINT_INTERVAL_TICKS = SIM_HZ;
 
-/** impact: hit something solid; fell: tipped over; agent: ran into a pedestrian, animal or vehicle. */
-export type CrashCause = 'impact' | 'fell' | 'agent';
+/**
+ * impact: hit something solid; fell: tipped over; agent: ran into a pedestrian, animal or vehicle;
+ * hit: a weapon hit took the rider's last health.
+ */
+export type CrashCause = 'impact' | 'fell' | 'agent' | 'hit';
 
 /**
  * Decide whether the last physics step knocked the rider off.

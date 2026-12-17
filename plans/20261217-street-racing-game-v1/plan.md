@@ -15,7 +15,7 @@ A playable browser game: you plus 7 bots race on one street track (Vietnamese to
 | 02 | [Bike physics, controls, camera](phase-02-bike-physics-controls.md) | 01 | 2 wk | ✅ 2026-12-17 |
 | 03 | [Realistic look-dev, references, Blender pipeline](phase-03-art-reference-blender-pipeline.md) — bike references done ([bike-design.md](../../docs/bike-design.md)) | — (parallel with 01–02) | 5 wk | ◐ pipeline, look-dev and first asset set done 2026-12-17; 9 bikes remain |
 | 04 | [Track 1 + living street](phase-04-track-and-ambient-world.md) | 02, 03 | 5 wk | ◐ built 2026-12-17; browser look-match and a 60 fps lap check remain |
-| 05 | [Combat: weapons, swing side, knockdown](phase-05-combat.md) | 02 | 1.5 wk | ☐ |
+| 05 | [Combat: weapons, swing side, knockdown](phase-05-combat.md) | 02 | 1.5 wk | ✅ 2026-12-17; feel tuning with bots in phase 06 |
 | 06 | [Bots + race flow (8 riders)](phase-06-bots-and-race-flow.md) | 04, 05 | 2 wk | ☐ |
 | 07 | [Backend: accounts, economy, garage](phase-07-backend-economy-garage.md) | 01 (API), 06 (results) | 2 wk | ☐ |
 | 08 | [UI, HUD, audio, performance, release](phase-08-ui-audio-polish-release.md) | 06, 07 | 2 wk | ☐ |
@@ -32,7 +32,7 @@ Realistic art is the largest cost and risk in the project: realistic people, ani
 - [ ] Track 1 looks like a real street: PBR materials, baked lighting, realistic people, animals and vehicles; garage reachable after ≤ 40 MB download.
 - [ ] WASD steers/accelerates/brakes; Space swings toward the side of the closest opponent; Enter fires nitro and shows its cooldown.
 - [ ] 8 riders start a 3-lap race; positions, laps, finish and results screen work.
-- [ ] Weapon hits damage riders; knockdowns and crashes respawn the rider.
+- [ ] Weapon hits damage riders; knockdowns and crashes put the rider back on the bike.
 - [ ] Track has traffic, pedestrians, joggers, dogs, cows, shops and speed bumps; hitting them crashes the rider.
 - [ ] Account sign-up/in; race payout is computed server-side; buying bikes and upgrading components (max 3) persists.
 - [ ] `packages/sim` has no DOM/Three.js imports, runs headless in Vitest, and replays identically from seed + inputs.

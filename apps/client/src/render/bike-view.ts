@@ -17,7 +17,7 @@ import {
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { assetRoot, instantiate, LodSwitch } from './assets';
 import { applyInterpolatedPose, lerpField } from './interpolate';
-import { RiderView, type RiderPose } from './rider-view';
+import { RiderView, type RiderPose, type WeaponModels } from './rider-view';
 
 const tyre = new MeshStandardMaterial({ color: 0x1b1b1b, roughness: 0.9 });
 const metal = new MeshStandardMaterial({ color: 0x8a9099, roughness: 0.35, metalness: 0.8 });
@@ -36,6 +36,8 @@ export interface BikeModels {
   rider?: GLTF | undefined;
   /** Index into the rider model's `outfits` extra. */
   outfit?: number;
+  /** Weapon models by weapon id. */
+  weapons?: WeaponModels;
 }
 
 /** Physics state a bike's moving parts follow. Angles in radians, compressions in metres. */
@@ -66,7 +68,16 @@ export class BikeView {
   private readonly parts: BikeParts;
   private readonly pose: PartsPose = { fork: 0, spin: 0, compressionFront: 0, compressionRear: 0 };
   private readonly worldPos = new Vector3();
-  private readonly ridingPose: RiderPose = { state: 0, phase: 0, position: new Vector3(), yaw: 0 };
+  private readonly ridingPose: RiderPose = {
+    state: 0,
+    phase: 0,
+    position: new Vector3(),
+    yaw: 0,
+    weapon: 0,
+    swingPhase: 0,
+    swingSide: 1,
+    swingProgress: 1,
+  };
 
   constructor(
     private readonly index: number,
@@ -85,7 +96,8 @@ export class BikeView {
     this.parts = models.bike
       ? new ModelParts(this.lean, stats, model, color, models.bike)
       : new PlaceholderParts(this.lean, groundY, stats, model, color, !models.rider);
-    if (models.rider) this.rider = new RiderView(models.rider, models.outfit ?? 0, model.seatPose);
+    if (models.rider)
+      this.rider = new RiderView(models.rider, models.outfit ?? 0, model.seatPose, models.weapons);
   }
 
   /** The objects to add to the scene. */
@@ -110,8 +122,21 @@ export class BikeView {
         this.ridingPose.state === (prev.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_STATE] ?? 0)
           ? o(SNAPSHOT.RIDER_PHASE)
           : (curr.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_PHASE] ?? 0);
-      this.ridingPose.position.set(o(SNAPSHOT.RIDER_POS), o(SNAPSHOT.RIDER_POS + 1), o(SNAPSHOT.RIDER_POS + 2));
-      this.ridingPose.yaw = curr.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_YAW] ?? 0;
+      this.ridingPose.position.set(
+        o(SNAPSHOT.RIDER_POS),
+        o(SNAPSHOT.RIDER_POS + 1),
+        o(SNAPSHOT.RIDER_POS + 2),
+      );
+      const c = (f: number) => curr.riders[i * SNAPSHOT_STRIDE + f] ?? 0;
+      this.ridingPose.yaw = c(SNAPSHOT.RIDER_YAW);
+      this.ridingPose.weapon = c(SNAPSHOT.WEAPON);
+      this.ridingPose.swingPhase = c(SNAPSHOT.SWING_PHASE);
+      this.ridingPose.swingSide = c(SNAPSHOT.SWING_SIDE);
+      // Blend within a swing; a new swing starts from its own first frame.
+      this.ridingPose.swingProgress =
+        o(SNAPSHOT.SWING_PROGRESS) <= c(SNAPSHOT.SWING_PROGRESS)
+          ? o(SNAPSHOT.SWING_PROGRESS)
+          : c(SNAPSHOT.SWING_PROGRESS);
     }
   }
 

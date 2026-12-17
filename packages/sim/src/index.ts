@@ -21,3 +21,6 @@ export {
   KIND as AGENT_KIND_SPECS,
 } from './ambient/kinds';
 export type { AgentKind } from './ambient/kinds';
+export { MAX_HEALTH, REMOUNT_HEALTH, type CombatEvent } from './combat/combat';
+export { SWING, type SwingPhase } from './combat/swing';
+export { swingSide, type Side } from './combat/target-side';

@@ -16,11 +16,7 @@ import {
   yawQuat,
   type V3,
 } from '../vec';
-import {
-  detectCrash,
-  SAFE_POINT_INTERVAL_TICKS,
-  type CrashCause,
-} from './crash';
+import { detectCrash, SAFE_POINT_INTERVAL_TICKS, type CrashCause } from './crash';
 import { Nitro } from './nitro';
 import { headingOf, Recovery } from './recovery';
 import { stabilize } from './stabilizer';
@@ -35,6 +31,8 @@ const CHASSIS_HALF_WIDTH = 0.3;
 const CHASSIS_HALF_HEIGHT = 0.4;
 const CHASSIS_CENTER_Y = 0.25;
 const CHASSIS_OVERHANG = 0.1;
+/** Ticks a weapon shove is spread over. */
+const SHOVE_TICKS = 6;
 /** Seat height above the body origin, where a thrown rider leaves the bike. */
 const SEAT_HEIGHT = 0.55;
 const CHASSIS_ROUNDING = 0.08;
@@ -92,6 +90,8 @@ export class Bike {
   wheelAngle = 0;
 
   private velocityBeforeStep: V3 = v3();
+  private shoveVelocity: V3 = v3();
+  private shoveTicks = 0;
   private safePoint: { position: V3; yaw: number };
   private ticksSinceSafePoint = 0;
 
@@ -181,6 +181,7 @@ export class Bike {
       this.applyGrip(right);
       this.steer(input, groundNormal);
     }
+    this.applyShove();
     stabilize(this.body, up, forward, right, groundNormal, SIM_DT);
 
     this.velocityBeforeStep = this.body.linvel();
@@ -224,6 +225,14 @@ export class Bike {
     const grounded = this.wheels.filter((w) => w.grounded);
     if (grounded.length === 0) return null;
     return normalize(grounded.reduce((sum, w) => add(sum, w.normal), v3()));
+  }
+
+  private applyShove(): void {
+    if (this.shoveTicks <= 0) return;
+    this.shoveTicks--;
+    const v = this.shoveVelocity;
+    const n = Math.hypot(v.x, v.z);
+    if (n > 0) this.impulseAlong(v3(v.x / n, 0, v.z / n), n / SHOVE_TICKS);
   }
 
   private impulseAlong(direction: V3, deltaV: number): void {
@@ -314,13 +323,23 @@ export class Bike {
     }
   }
 
-  /** Knock the rider off now (contact with an ambient agent). No effect while already down. */
+  /**
+   * A sideways shove from a weapon hit: `velocity` (m/s, horizontal) is added over a few ticks, after
+   * tyre grip, so the bike swerves and the grip pulls it straight again. It does not count as a crash.
+   */
+  shove(velocity: V3): void {
+    this.shoveVelocity = velocity;
+    this.shoveTicks = SHOVE_TICKS;
+  }
+
+  /** Knock the rider off now (an ambient agent, or a weapon hit that took the last health). */
   knockOff(cause: CrashCause, events: BikeEvent[]): void {
     if (!this.crashed) this.crash(cause, events);
   }
 
   private crash(cause: CrashCause, events: BikeEvent[]): void {
     this.crashed = true;
+    this.shoveTicks = 0;
     const t = this.body.translation();
     const rot = this.body.rotation();
     const seat = add(v3(t.x, t.y, t.z), rotate(rot, v3(0, SEAT_HEIGHT, 0)));

@@ -22,7 +22,8 @@ function ground(x0: number, x1: number, z0: number, z1: number) {
   const indices: number[] = [];
   const nx = Math.round((x1 - x0) / 100);
   const nz = Math.round((z1 - z0) / 100);
-  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) vertices.push(x0 + i * 100, 0, z0 + j * 100);
+  for (let j = 0; j <= nz; j++)
+    for (let i = 0; i <= nx; i++) vertices.push(x0 + i * 100, 0, z0 + j * 100);
   for (let j = 0; j < nz; j++)
     for (let i = 0; i < nx; i++) {
       const a = j * (nx + 1) + i;
@@ -51,7 +52,9 @@ function longTrack(agents: Partial<TrackMeta['agents']>): TrackMeta {
       speedLimit: 9,
     },
   ];
-  t.sidewalks = [{ id: 'sidewalk_01', points: out.map(([x, y, z]): Vec3 => [x + 7, y, z]), closed: true }];
+  t.sidewalks = [
+    { id: 'sidewalk_01', points: out.map(([x, y, z]): Vec3 => [x + 7, y, z]), closed: true },
+  ];
   t.collision.trimeshes = [ground(-300, 300, -1500, 300)];
   t.agents = { ...NONE, ...agents };
   return t;
@@ -95,11 +98,17 @@ function steps(sim: Sim, seconds: number, cmd: InputCommand[] = [], each?: () =>
 
 describe('ambient agents', () => {
   it('fills the pools from the track counts', async () => {
-    const sim = await make(longTrack({ cars: 6, scooters: 8, trucks: 2, pedestrians: 10, joggers: 3 }));
+    const sim = await make(
+      longTrack({ cars: 6, scooters: 8, trucks: 2, pedestrians: 10, joggers: 3 }),
+    );
     const count = (k: string) => sim.agentKinds.filter((x) => x === k).length;
-    expect([count('car'), count('scooter'), count('truck'), count('pedestrian'), count('jogger')]).toEqual([
-      6, 8, 2, 10, 3,
-    ]);
+    expect([
+      count('car'),
+      count('scooter'),
+      count('truck'),
+      count('pedestrian'),
+      count('jogger'),
+    ]).toEqual([6, 8, 2, 10, 3]);
   });
 
   it('never spawns inside the starting grid', async () => {
@@ -123,7 +132,8 @@ describe('ambient agents', () => {
     expect(list.some((a) => !a.active)).toBe(true);
     for (const a of list) {
       const d = Math.hypot(a.x - p.x, a.z - p.z);
-      if (Math.abs(d - ACTIVE_RADIUS) > 25) expect(a.active, `agent at ${d.toFixed(0)} m`).toBe(d < ACTIVE_RADIUS);
+      if (Math.abs(d - ACTIVE_RADIUS) > 25)
+        expect(a.active, `agent at ${d.toFixed(0)} m`).toBe(d < ACTIVE_RADIUS);
     }
     // Frozen agents stay put.
     const frozen = list.filter((a) => !a.active);
@@ -159,7 +169,8 @@ describe('ambient agents', () => {
     steps(sim, 90, [], () => {
       const car = agents(sim)[0]!;
       const p = pose(sim);
-      if (car.active && car.z > p.z && Math.abs(car.x - p.x) < 2) closest = Math.min(closest, car.z - p.z);
+      if (car.active && car.z > p.z && Math.abs(car.x - p.x) < 2)
+        closest = Math.min(closest, car.z - p.z);
     });
     expect(closest).toBeLessThan(30);
     expect(closest - AGENT_KIND_SPECS.car.half[2]).toBeGreaterThan(1);
@@ -184,7 +195,9 @@ describe('ambient agents', () => {
     const hits = ofType(events, 'agentHit');
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0]!.kind).toBe('pedestrian');
-    expect(ofType(events, 'crash').some((e) => e.cause === 'agent' || e.cause === 'impact')).toBe(true);
+    expect(ofType(events, 'crash').some((e) => e.cause === 'agent' || e.cause === 'impact')).toBe(
+      true,
+    );
   });
 
   it('pedestrians startled by a rider step aside or freeze', async () => {
@@ -205,6 +218,31 @@ describe('ambient agents', () => {
       if (agents(sim)[0]!.state === AGENT_STATE.FLINCH) flinched = true;
     });
     expect(flinched).toBe(true);
+  });
+
+  it('never takes weapon hits', async () => {
+    const track = longTrack({ pedestrians: 3 });
+    // A sidewalk just right of the pole rider's line (x = -1.5), where a swing to the right reaches.
+    track.sidewalks = [
+      {
+        id: 'sidewalk_01',
+        points: [
+          [-0.4, 0, -20],
+          [-0.4, 0, -60],
+        ],
+        closed: false,
+      },
+    ];
+    const sim = await Sim.create({ seed: 5, bikes: [PULSE], track, weapons: ['bat'] });
+    sims.push(sim);
+    const events = steps(sim, 8, [], () => {});
+    for (let i = 0; i < 60 * 10; i++) {
+      // Roll slowly along the sidewalk, tapping Space twice a second.
+      sim.step([input({ throttle: 0.25, swing: i % 30 === 0 })]);
+      events.push(...sim.drainEvents());
+    }
+    expect(ofType(events, 'swing').length).toBeGreaterThan(5);
+    expect(ofType(events, 'hit')).toHaveLength(0);
   });
 
   it('cows stay in their zone', async () => {
@@ -234,7 +272,14 @@ describe('ambient agents', () => {
   });
 
   it('replays identically from the same seed', async () => {
-    const track = longTrack({ cars: 8, scooters: 8, pedestrians: 12, joggers: 3, dogs: 1, cows: 2 });
+    const track = longTrack({
+      cars: 8,
+      scooters: 8,
+      pedestrians: 12,
+      joggers: 3,
+      dogs: 1,
+      cows: 2,
+    });
     track.dogSpots = [{ position: [6, 0, -60], yaw: 0 }];
     track.cowZones = [{ id: 'cowzone_01', center: [0, 0, -120], halfExtents: [8, 20], yaw: 0.3 }];
     const run = async () => {

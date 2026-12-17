@@ -1,6 +1,10 @@
 import {
   computeStats,
   getBike,
+  getWeapon,
+  WEAPON_IDS,
+  WEAPONS,
+  type WeaponId,
   NEUTRAL_INPUT,
   RIDERS_PER_RACE,
   type InputCommand,
@@ -19,6 +23,8 @@ import { createView } from './render/scene';
 import { setupTrackLighting } from './render/track-lighting';
 import { TrackView } from './render/track-view';
 import { Hud } from './ui/hud';
+import { HitFx } from './render/hit-fx';
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 
 const PLAYER = 0;
 const DEFAULT_PLAYER_BIKE = 'pulse-200';
@@ -36,6 +42,7 @@ const OPPONENT_COLORS = [0x3b82f6, 0x10b981, 0xa855f7, 0xeab308, 0xef4444, 0x14b
 const PLAYER_COLOR = 0xff5a1f;
 const SUN_OFFSET = new Vector3(30, 60, 20);
 const DEFAULT_TRACK = 'vn-old-quarter';
+const DEFAULT_PLAYER_WEAPON: WeaponId = 'bottle';
 /** `?map=proving` keeps the flat proving ground for handling work. */
 const PROVING = 'proving';
 
@@ -48,6 +55,7 @@ async function main(): Promise<void> {
   const params = new URLSearchParams(location.search);
   const requested = params.get('bike') ?? DEFAULT_PLAYER_BIKE;
   const mapId = params.get('map') ?? DEFAULT_TRACK;
+  const playerWeapon = getWeapon(params.get('weapon') ?? DEFAULT_PLAYER_WEAPON).id;
   const playerModel = getBike(requested);
   const bikeIds = [playerModel.id, ...OPPONENT_BIKES].slice(0, RIDERS_PER_RACE);
 
@@ -65,15 +73,26 @@ async function main(): Promise<void> {
       console.warn(`track ${mapId} unavailable, using the proving ground`, err);
     }
   }
+  // Opponents get a weapon picked from the seed until the garage gives everyone a loadout.
+  const weapons = bikeIds.map((_, i) =>
+    i === PLAYER ? playerWeapon : WEAPON_IDS[(seed >>> (i * 3)) % WEAPON_IDS.length]!,
+  );
   const sim = await Sim.create({
     seed,
     bikes: bikeIds.map((id) => computeStats(id)),
+    weapons,
     ...(track ? { track: track.track } : {}),
   });
   let render = () => view.renderer.render(view.scene, view.camera);
   if (track) {
     view.scene.add(track.root);
-    const lighting = await setupTrackLighting(view.renderer, view.scene, view.camera, track.track, track.folder);
+    const lighting = await setupTrackLighting(
+      view.renderer,
+      view.scene,
+      view.camera,
+      track.track,
+      track.folder,
+    );
     render = lighting.render;
   } else {
     view.scene.add(createMapView(sim.map));
@@ -82,9 +101,20 @@ async function main(): Promise<void> {
   view.scene.add(agents.root);
   // Handles for inspecting the running game from the devtools console.
   if (import.meta.env.DEV) Object.assign(window, { game: { view, sim, track, agents } });
-  const reference = import.meta.env.DEV && params.has('reference') ? track?.track.render.reference : undefined;
-  const autopilot = import.meta.env.DEV && track && params.has('autopilot') ? new Autopilot(track.track) : undefined;
+  const reference =
+    import.meta.env.DEV && params.has('reference') ? track?.track.render.reference : undefined;
+  const autopilot =
+    import.meta.env.DEV && track && params.has('autopilot')
+      ? new Autopilot(track.track)
+      : undefined;
   const rider = await assets.tryLoad('riders/rider.glb');
+  const weaponModels = new Map<string, GLTF>();
+  await Promise.all(
+    Object.values(WEAPONS).map(async (w) => {
+      const gltf = w.model ? await assets.tryLoad(w.model) : undefined;
+      if (gltf) weaponModels.set(w.id, gltf);
+    }),
+  );
   const bikeModels = await Promise.all(bikeIds.map((id) => assets.tryLoad(`bikes/${id}.glb`)));
   const bikes = bikeIds.map((id, i) => {
     const bike = new BikeView(
@@ -92,7 +122,7 @@ async function main(): Promise<void> {
       sim.stats(i),
       getBike(id),
       i === PLAYER ? PLAYER_COLOR : OPPONENT_COLORS[i - 1]!,
-      { bike: bikeModels[i], rider, outfit: i },
+      { bike: bikeModels[i], rider, outfit: i, weapons: weaponModels },
     );
     view.scene.add(...bike.objects);
     return bike;
@@ -104,6 +134,9 @@ async function main(): Promise<void> {
   const loop = new FixedStepLoop();
   const chase = new ChaseCamera(view.camera);
   const hud = new Hud(hudRoot);
+  const fx = new HitFx();
+  view.scene.add(fx.root);
+  const fxAt = new Vector3();
   if (import.meta.env.DEV) createTuningPanel(sim, PLAYER, playerModel.id);
 
   // Opponents have no driver yet and stay parked.
@@ -134,6 +167,22 @@ async function main(): Promise<void> {
     }
     for (const e of sim.drainEvents()) {
       if (e.type === 'remount' && e.riderId === PLAYER) chase.snap();
+      if (e.type === 'hit') {
+        fx.hit(fxAt.set(...e.position), e.damage);
+        if (e.targetId === PLAYER) fx.shake(0.04 + e.damage * 0.002);
+        else if (e.riderId === PLAYER) fx.shake(0.02);
+        if (e.riderId === PLAYER || e.targetId === PLAYER)
+          hud.flash(e.riderId === PLAYER ? `HIT −${e.damage}` : `OUCH −${e.damage}`);
+      }
+      if (e.type === 'weaponBroke') {
+        const p = bikes[e.riderId]!.root.position;
+        fx.bottleBreak(fxAt.set(p.x, p.y + 1.1, p.z));
+        if (e.riderId === PLAYER) hud.flash('BOTTLE BROKE');
+      }
+      if (e.type === 'weaponSwap' && e.riderId === PLAYER)
+        hud.flash(`TOOK THE ${getWeapon(e.weapon).name.toUpperCase()}`);
+      if (e.type === 'weaponSwap' && e.targetId === PLAYER)
+        hud.flash(`LOST YOUR ${getWeapon(e.weapon).name.toUpperCase()}`);
     }
 
     for (const bike of bikes) {
@@ -164,6 +213,7 @@ async function main(): Promise<void> {
       view.sun.target.position.copy(player.position);
     }
     agents.update(curr, view.camera.position.x, view.camera.position.z, paused ? 0 : frameSeconds);
+    fx.update(paused ? 0 : frameSeconds, view.camera);
     hud.update(status);
 
     render();
@@ -176,8 +226,10 @@ async function main(): Promise<void> {
       debug.textContent = [
         `${view.backend} · ${fps.toFixed(0)} fps · tick ${sim.tick}${paused ? ' · PAUSED' : ''}`,
         `${playerModel.name} · seed ${seed}` +
-          (track ? ` · ${track.track.name} · ${track.loadedChunks}/${track.track.render.chunks.length} chunks` : ''),
-        `W/S throttle/brake · A/D steer · Enter nitro · Esc pause`,
+          (track
+            ? ` · ${track.track.name} · ${track.loadedChunks}/${track.track.render.chunks.length} chunks`
+            : ''),
+        `W/S throttle/brake · A/D steer · Space swing · Enter nitro · Esc pause`,
       ].join('\n');
     }
   });

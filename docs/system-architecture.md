@@ -127,27 +127,32 @@ All weapons share one shape class (a held, one-handed club-like object) so a sin
 
 | Weapon | Reach | Damage | Swing time | Cooldown | Durability |
 |---|---|---|---|---|---|
-| Bare hand | short | low | fast | short | ∞ |
-| Glass bottle | short+ | medium | fast | short | breaks after N hits → bare hand |
-| Bat | long | high | slow | long | ∞ |
+| Bare hand | 1.0 m | 12 | 0.35 s | 0.3 s | ∞ |
+| Glass bottle | 1.25 m | 22 | 0.4 s | 0.4 s | breaks after 3 hits → bare hand |
+| Bat | 1.7 m | 34 | 0.59 s | 0.75 s | ∞ |
 | (later) pipe, rolled newspaper, baguette, etc. | data-driven | | | | |
 
-Weapon definitions live in `packages/shared/catalog/weapons.ts`; adding a weapon is data + a Blender model.
+Weapon definitions live in `packages/shared/src/catalog/weapons.ts` (values above are the current tuning; swing time is wind-up + active + follow-through); adding a weapon is data + a Blender model.
+
+**Getting a weapon (loadout + steal).** Each rider starts with a weapon chosen before the race: the player's comes from the garage (for now the `?weapon=` URL parameter, default bottle), and bots get one picked from the race seed until the garage gives them loadouts. When a weapon hit knocks a rider down, the attacker takes the victim's weapon if it ranks higher (bare hand < bottle < bat) and the victim gets the attacker's in exchange. A bottle that breaks leaves its holder bare-handed. There are no pickups on the track.
 
 ### 6.2 Swing side rule
 
 On **Space**, if the weapon is off cooldown:
 
-1. Find the **closest opponent** (other riders only) within a search radius (e.g. 8 m).
-2. `side = sign(dot(opponent.pos − me.pos, me.right))` → swing **left** or **right**.
-3. If no opponent is in the radius, swing to the side of the closest opponent anyway (or right if nobody is near) — the swing still plays and can miss.
-4. During the swing's active frames (e.g. 120–260 ms into the animation), the sim runs a **Rapier shape cast** (capsule along the weapon arc) on that side. First rider hit takes damage, a lateral impulse and a short wobble; heavy hits on low health cause a knockdown.
+1. Find the **closest opponent** (other riders still on their bikes), at any distance.
+2. `side = sign(dot(opponent.pos − me.pos, me.right))` → swing **left** or **right**; dead ahead or behind counts as right.
+3. With nobody else riding, swing right. The swing always plays and can miss.
+4. A swing starts on the press of Space (holding it does not repeat). The client latches a tap until the next sim tick reads it, so a quick tap is never lost.
+5. During the swing's active ticks the sim tests a box on that side (from 0.3 m out to 0.3 m + reach, 1.8 m long, at arm height) with a Rapier shape intersection. Only bike colliders count, so ambient agents and the static world are never hit. The nearest rider in the box takes damage and a sideways shove (added over 6 ticks after tyre grip, so the bike swerves and recovers). One swing hits at most one rider.
+
+As built: `packages/sim/src/combat/{target-side,swing,combat}.ts`. The snapshot carries `SNAPSHOT.WEAPON`, `SWING_PHASE`, `SWING_SIDE`, `SWING_PROGRESS` and `HEALTH`; events are `swing`, `hit`, `weaponBroke` and `weaponSwap`. The client plays `swing_L`/`swing_R` as additive clips over the seated pose, keyed to the sim's swing progress, holds the weapon model in the striking hand, and shows sparks, glass shards and camera shake (`apps/client/src/render/hit-fx.ts`).
 
 ### 6.3 Health & knockdown
 
-- Rider `health` 0–100. Weapon hits and hard crashes reduce it.
-- **Knockdown** (from crash or health ≤ 0) never ends the race. The rider and the bike come apart: the bike tumbles under physics; the rider (a separate human model) is thrown clear, slides to a stop, lies still for a moment, gets up, walks to wherever the bike came to rest, stands it up facing the race direction and climbs back on, about 4–6 s in all. Everyone else keeps racing meanwhile. Only a bike that has left the course (more than 30 m from the last good riding spot, or fallen through the world) is brought back to that spot. As built: `packages/sim/src/bike/recovery.ts` (deterministic; the rider's state, progress, position and heading are in the snapshot as `SNAPSHOT.RIDER_*`) and `apps/client/src/render/rider-view.ts`. Partial health after a knockdown comes with combat.
-- Optional disarm: knocking down a rider has a chance to drop their weapon for pickup (open question — see §12).
+- Rider `health` 0–100. Weapon hits take the weapon's damage; crashes cost 20 (impact), 15 (ambient agent) or 5 (tipping over).
+- **Knockdown** (from crash or health ≤ 0) never ends the race. The rider and the bike come apart: the bike tumbles under physics; the rider (a separate human model) is thrown clear, slides to a stop, lies still for a moment, gets up, walks to wherever the bike came to rest, stands it up facing the race direction and climbs back on, about 4–6 s in all. Everyone else keeps racing meanwhile. Only a bike that has left the course (more than 30 m from the last good riding spot, or fallen through the world) is brought back to that spot. As built: `packages/sim/src/bike/recovery.ts` (deterministic; the rider's state, progress, position and heading are in the snapshot as `SNAPSHOT.RIDER_*`) and `apps/client/src/render/rider-view.ts`. A weapon hit that takes the last health knocks the rider down the same way (crash cause `hit`). Riders get back on with at least 60 health.
+- Weapons change hands on a knockdown only as §6.1 says; nothing is dropped on the road.
 
 ### 6.4 Ambient creatures and people
 
@@ -315,7 +320,7 @@ v1 ships track 1; others follow once the pipeline is proven.
 
 ## 14. Open Questions
 
-1. Weapon acquisition: fixed loadout chosen in the garage, picked up on track, or stolen on knockdown?
+1. ~~Weapon acquisition~~ — decided: loadout chosen before the race, plus steal-on-knockdown (§6.1).
 2. Can bots/players be knocked off for good (DNF)? (For now a knocked-off rider always gets back on.)
 3. Mobile/touch and gamepad support — when?
 4. Monetization (none / cosmetics only)?

@@ -1,5 +1,12 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { NEUTRAL_INPUT, SIM_DT, type BikeStats, type InputCommand } from '@street-rash/shared';
+import {
+  NEUTRAL_INPUT,
+  SIM_DT,
+  WEAPON_IDS,
+  type BikeStats,
+  type InputCommand,
+  type WeaponId,
+} from '@street-rash/shared';
 import { Bike, type BikeEvent } from './bike/controller';
 import type { NitroPhase } from './bike/nitro';
 import { EventQueue, type SimEvent } from './events';
@@ -8,6 +15,8 @@ import type { TrackMeta } from '@street-rash/track-format';
 import { Ambient, type RiderView } from './ambient/ambient';
 import type { RiderState } from './bike/recovery';
 import { AGENT_STRIDE, type AgentKind } from './ambient/kinds';
+import { Combat, type CombatEvent } from './combat/combat';
+import { SWING } from './combat/swing';
 import { buildMap, type StaticMap } from './map';
 import { PROVING_GROUND } from './maps/proving-ground';
 import { mapFromTrack } from './maps/track';
@@ -30,6 +39,8 @@ export interface SimOptions {
   map?: StaticMap;
   /** The circuit: collision and starting grid (unless `map` is given), and its ambient agents. */
   track?: TrackMeta;
+  /** Weapon each rider starts with (bare hand where missing). */
+  weapons?: readonly WeaponId[];
 }
 
 /** Riders hitting an ambient agent faster than this are knocked off; slower is a nudge. */
@@ -60,8 +71,18 @@ export const SNAPSHOT = {
   RIDER_POS: 15,
   /** the knocked-off rider's heading, rad */
   RIDER_YAW: 18,
+  /** held weapon, as its index in WEAPON_IDS */
+  WEAPON: 19,
+  /** SWING phase */
+  SWING_PHASE: 20,
+  /** -1 left, 1 right: the side of the current or last swing */
+  SWING_SIDE: 21,
+  /** 0..1 through the swing clip (wind-up to follow-through) */
+  SWING_PROGRESS: 22,
+  /** 0..100 */
+  HEALTH: 23,
 } as const;
-export const SNAPSHOT_STRIDE = 19;
+export const SNAPSHOT_STRIDE = 24;
 
 export interface SimSnapshot {
   tick: number;
@@ -81,6 +102,12 @@ export interface RiderStatus {
   /** RIDER_STATE: riding, or what the knocked-off rider is doing. */
   riderState: RiderState;
   nitro: { phase: NitroPhase; fraction: number };
+  health: number;
+  weapon: WeaponId;
+  /** Hits left before the weapon breaks (Infinity for unbreakable ones). */
+  durability: number;
+  /** A new swing can start. */
+  swingReady: boolean;
 }
 
 const GRID_SPACING_X = 2.5;
@@ -99,6 +126,9 @@ export class Sim {
   private readonly bikeEvents: BikeEvent[] = [];
   private readonly ambient?: Ambient;
   private readonly riderViews: RiderView[] = [];
+  private readonly combat: Combat;
+  private readonly combatEvents: CombatEvent[] = [];
+  private readonly inputs: InputCommand[] = [];
   private tickCount = 0;
 
   private constructor(options: SimOptions) {
@@ -108,9 +138,17 @@ export class Sim {
     this.map = options.map ?? (options.track ? mapFromTrack(options.track) : PROVING_GROUND);
     buildMap(this.world, this.map);
     options.bikes.forEach((stats, i) => this.spawnRider(i, stats));
+    this.combat = new Combat(this.world, this.bikes, options.weapons ?? [], (riderId) => {
+      this.bikes[riderId]!.knockOff('hit', this.bikeEvents);
+      this.flushBikeEvents(riderId);
+    });
     if (options.track) {
       // Its own generator, so adding agents never changes other random draws.
-      this.ambient = new Ambient(this.world, options.track, new Rng((options.seed ^ 0x9e3779b9) >>> 0));
+      this.ambient = new Ambient(
+        this.world,
+        options.track,
+        new Rng((options.seed ^ 0x9e3779b9) >>> 0),
+      );
     }
     this.riderViews = this.bikes.map(() => ({ x: 0, y: 0, z: 0, vx: 0, vz: 0, crashed: false }));
   }
@@ -137,12 +175,14 @@ export class Sim {
 
   /** Advance one fixed step. `inputs[i]` drives rider i; missing entries mean no input. */
   step(inputs: readonly InputCommand[]): void {
+    for (let i = 0; i < this.bikes.length; i++)
+      this.inputs[i] = sanitizeInput(inputs[i] ?? NEUTRAL_INPUT);
+    // Swings first, so a hit's shove goes into this tick's bike update.
+    this.combat.update(this.inputs, this.combatEvents);
+    for (const e of this.combatEvents) this.events.push({ ...e, tick: this.tickCount });
+    this.combatEvents.length = 0;
     for (let i = 0; i < this.bikes.length; i++) {
-      this.bikes[i]!.preStep(
-        this.world,
-        sanitizeInput(inputs[i] ?? NEUTRAL_INPUT),
-        this.bikeEvents,
-      );
+      this.bikes[i]!.preStep(this.world, this.inputs[i]!, this.bikeEvents);
       this.flushBikeEvents(i);
     }
     if (this.ambient) {
@@ -180,6 +220,7 @@ export class Sim {
     this.ambient?.snapshot(snap.agents);
     for (let i = 0; i < this.bikes.length; i++) {
       const bike = this.bikes[i]!;
+      const fighter = this.combat.fighter(i);
       const t = bike.body.translation();
       const r = bike.body.rotation();
       const [front, rear] = bike.wheels;
@@ -204,6 +245,11 @@ export class Sim {
           bike.recovery.position.y,
           bike.recovery.position.z,
           bike.recovery.yaw,
+          WEAPON_IDS.indexOf(fighter.weapon.id),
+          fighter.swing.phase,
+          fighter.swing.side,
+          fighter.swing.progress(fighter.weapon),
+          fighter.health,
         ],
         i * SNAPSHOT_STRIDE,
       );
@@ -213,6 +259,7 @@ export class Sim {
 
   riderStatus(riderId: number): RiderStatus {
     const bike = this.bike(riderId);
+    const fighter = this.combat.fighter(riderId);
     return {
       forwardSpeed: bike.forwardSpeed,
       grounded: bike.grounded,
@@ -220,6 +267,10 @@ export class Sim {
       recovery: bike.recovery.progress,
       riderState: bike.recovery.state,
       nitro: { phase: bike.nitro.phase, fraction: bike.nitro.fraction },
+      health: fighter.health,
+      weapon: fighter.weapon.id,
+      durability: fighter.durability,
+      swingReady: fighter.swing.phase === SWING.READY && !bike.crashed,
     };
   }
 
@@ -277,7 +328,11 @@ export class Sim {
   }
 
   private flushBikeEvents(riderId: number): void {
-    for (const e of this.bikeEvents) this.events.push({ ...e, tick: this.tickCount, riderId });
+    for (const e of this.bikeEvents) {
+      this.events.push({ ...e, tick: this.tickCount, riderId });
+      if (e.type === 'crash') this.combat.crashed(riderId, e.cause);
+      if (e.type === 'remount') this.combat.remounted(riderId);
+    }
     this.bikeEvents.length = 0;
   }
 }

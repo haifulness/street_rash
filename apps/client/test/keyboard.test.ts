@@ -25,6 +25,15 @@ describe('Keyboard', () => {
     expect(kb.sample().steer).toBe(-1);
   });
 
+  it('keeps a Space tap that is released before the next sample, for one sample', () => {
+    const target = new EventTarget();
+    const kb = new Keyboard(target);
+    target.dispatchEvent(key('keydown', 'Space'));
+    target.dispatchEvent(key('keyup', 'Space'));
+    expect(kb.sample().swing).toBe(true);
+    expect(kb.sample().swing).toBe(false);
+  });
+
   it('blocks the browser default for game keys only', () => {
     const target = new EventTarget();
     new Keyboard(target);

@@ -56,3 +56,64 @@
   letter-spacing: 0.1em;
   color: #fecaca;
 }
+
+.hud-combat {
+  position: fixed;
+  left: 24px;
+  bottom: 24px;
+  width: 240px;
+  text-align: left;
+}
+.hud-weapon {
+  margin-bottom: 6px;
+  letter-spacing: 0.04em;
+  transition: opacity 80ms linear;
+}
+.hud-weapon[data-ready='false'] {
+  opacity: 0.45;
+}
+.hud-health {
+  position: relative;
+  height: 14px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.hud-health-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #4ade80;
+  transition: width 120ms ease-out;
+}
+.hud-health-fill[data-low='true'] {
+  background: #ef4444;
+}
+.hud-flash {
+  position: fixed;
+  left: 50%;
+  top: 34%;
+  transform: translateX(-50%);
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  opacity: 0;
+}
+.hud-flash.show {
+  animation: hud-flash 1.4s ease-out forwards;
+}
+@keyframes hud-flash {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scale(1.25);
+  }
+  10% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}

@@ -5,6 +5,8 @@ import type { InputCommand } from '@street-rash/shared';
 export type KeyEventSource = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
 
 const GAME_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'Enter']);
+/** Keys whose press counts even if released before the next sim tick reads it. */
+const TAP_KEYS = new Set(['Space', 'Enter']);
 
 /**
  * Tracks held keys and turns them into an `InputCommand` each sim tick.
@@ -12,6 +14,8 @@ const GAME_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'Enter']);
  */
 export class Keyboard {
   private readonly held = new Set<string>();
+  /** Tap keys pressed since the last sample: a quick tap between two ticks still counts. */
+  private readonly tapped = new Set<string>();
   private readonly target: KeyEventSource;
   private onPause: (() => void) | undefined;
 
@@ -34,9 +38,15 @@ export class Keyboard {
       throttle: this.held.has('KeyW') ? 1 : 0,
       brake: this.held.has('KeyS') ? 1 : 0,
       steer: (right ? 1 : 0) - (left ? 1 : 0),
-      swing: this.held.has('Space'),
-      nitro: this.held.has('Enter'),
+      swing: this.down('Space'),
+      nitro: this.down('Enter'),
     };
+  }
+
+  /** Held now, or tapped since the last sample (and cleared by reading it). */
+  private down(code: string): boolean {
+    const tapped = this.tapped.delete(code);
+    return tapped || this.held.has(code);
   }
 
   dispose(): void {
@@ -56,6 +66,7 @@ export class Keyboard {
     // Space would scroll and Enter would activate focused buttons.
     e.preventDefault();
     this.held.add(e.code);
+    if (TAP_KEYS.has(e.code) && !e.repeat) this.tapped.add(e.code);
   }
 
   private readonly handleKeyUp = (e: Event): void => {
@@ -65,5 +76,6 @@ export class Keyboard {
   /** Keys released while the window is unfocused never send keyup; drop them so the bike doesn't run away. */
   private readonly handleBlur = (): void => {
     this.held.clear();
+    this.tapped.clear();
   };
 }
