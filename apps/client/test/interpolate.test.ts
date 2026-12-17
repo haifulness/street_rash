@@ -6,7 +6,7 @@ import { applyInterpolatedPose, lerpField } from '../src/render/interpolate';
 function snapshot(tick: number, riders: number[][]) {
   const data = new Float64Array(riders.length * SNAPSHOT_STRIDE);
   riders.forEach((r, i) => data.set(r, i * SNAPSHOT_STRIDE));
-  return { tick, riders: data };
+  return { tick, riders: data, agents: new Float32Array(0) };
 }
 
 const s = Math.SQRT1_2;

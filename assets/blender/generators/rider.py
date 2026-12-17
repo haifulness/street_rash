@@ -6,6 +6,7 @@ Rig space while posing: MPFB humans face -Y, character left (bones *_l) is +X. T
 
 Clips: upright, sport_tuck, cruiser (seated poses, 1 frame); swing_L, swing_R (start from upright,
 use additively); fall, bail_getup.
+Off the bike, rooted at the feet: down (lying), getup, walk (loop), lift (standing a bike up).
 """
 import math
 
@@ -315,6 +316,76 @@ def build_rider():
 
     getup = [(0, lying(1.0)), (14, kneel()), (28, standing())]
 
+    # --- off the bike: clips rooted at the feet (the rest pose stands on the origin) -------------------------
+    # The seated clips above put the origin at the seat, about 0.80 m above the ground; these are for a
+    # rider the client places on the ground after a crash.
+    seat_height = 0.80
+
+    def arms_down():
+        R.rotate(rig.pose.bones["upperarm_l"], (0, 1, 0), math.radians(38))
+        R.rotate(rig.pose.bones["upperarm_r"], (0, 1, 0), math.radians(-38))
+
+    def lying_ground():
+        lying(1.0)
+        R.translate(rig.pose.bones["pelvis"], (-0.75, -0.15, seat_height))
+        return capture(rig)
+
+    def kneel_ground():
+        kneel()
+        R.translate(rig.pose.bones["pelvis"], (-0.75, -0.1, seat_height))
+        arms_down()
+        return capture(rig)
+
+    def stand_ground(reach=0.0):
+        """Standing; `reach` 0..1 brings the hands forward and to the right, onto a bike's bars."""
+        R.reset_pose(rig)
+        arms_down()
+        R.rotate(rig.pose.bones["upperarm_l"], (1, 0, 0), math.radians(-45) * reach)
+        R.rotate(rig.pose.bones["upperarm_r"], (1, 0, 0), math.radians(-35) * reach)
+        R.rotate(rig.pose.bones["lowerarm_l"], (1, 0, 0), math.radians(-30) * reach)
+        R.rotate(rig.pose.bones["lowerarm_r"], (1, 0, 0), math.radians(-20) * reach)
+        R.rotate(rig.pose.bones["spine_02"], (0, 0, 1), math.radians(-15) * reach)
+        return capture(rig)
+
+    def crouch_reach():
+        """Squatting beside the fallen bike, hands down on it."""
+        R.reset_pose(rig)
+        R.translate(rig.pose.bones["pelvis"], (0, 0.12, -0.38))
+        for side in ("l", "r"):
+            R.rotate(rig.pose.bones[f"thigh_{side}"], (1, 0, 0), math.radians(-80))
+            R.rotate(rig.pose.bones[f"calf_{side}"], (1, 0, 0), math.radians(105))
+            R.rotate(rig.pose.bones[f"foot_{side}"], (1, 0, 0), math.radians(-20))
+        R.rotate(rig.pose.bones["spine_01"], (1, 0, 0), math.radians(30))
+        R.rotate(rig.pose.bones["spine_02"], (1, 0, 0), math.radians(15))
+        R.rotate(rig.pose.bones["spine_02"], (0, 0, 1), math.radians(-20))
+        arms_down()
+        R.rotate(rig.pose.bones["upperarm_l"], (1, 0, 0), math.radians(-60))
+        R.rotate(rig.pose.bones["upperarm_r"], (1, 0, 0), math.radians(-50))
+        return capture(rig)
+
+    def walk_frames(cycle=32, thigh=24, calf=40, arm=18, bob=0.018):
+        frames = []
+        steps = 16
+        for i in range(steps + 1):
+            t = i / steps
+            a = 2 * math.pi * t
+            R.reset_pose(rig)
+            arms_down()
+            R.translate(rig.pose.bones["pelvis"], (0, 0, bob * math.cos(2 * a) - 0.02))
+            for side, ph in (("l", 0.0), ("r", math.pi)):
+                sn = math.sin(a + ph)
+                R.rotate(rig.pose.bones[f"thigh_{side}"], (1, 0, 0), math.radians(-thigh) * sn)
+                R.rotate(rig.pose.bones[f"calf_{side}"], (1, 0, 0), math.radians(calf) * max(0.0, math.cos(a + ph)))
+                R.rotate(rig.pose.bones[f"upperarm_{'r' if side == 'l' else 'l'}"], (1, 0, 0), math.radians(-arm) * sn)
+            frames.append((round(t * cycle), capture(rig)))
+        return frames
+
+    down = [(0, lying_ground())]
+    getup_ground = [(0, lying_ground()), (14, kneel_ground()), (28, stand_ground())]
+    walk = walk_frames()
+    # 1.1 s: bend down to the bike, heave it up, end standing with the hands on the bars.
+    lift = [(0, stand_ground()), (8, crouch_reach()), (16, crouch_reach()), (33, stand_ground(1.0))]
+
     # constraints are no longer needed; the IK helpers are not exported
     for side in ("l", "r"):
         for bone in (f"lowerarm_{side}", f"calf_{side}"):
@@ -330,6 +401,10 @@ def build_rider():
         clip(rig, name, keys)
     clip(rig, "fall", fall)
     clip(rig, "bail_getup", getup)
+    clip(rig, "down", down)
+    clip(rig, "getup", getup_ground)
+    clip(rig, "walk", walk)
+    clip(rig, "lift", lift)
 
     # LODs (skinned copies share the skeleton)
     for i, target in ((0, 22000), (1, 9500), (2, 2900)):

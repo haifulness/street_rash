@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
-    "@street-rash/shared": "workspace:*"
+    "@street-rash/shared": "workspace:*",
+    "@street-rash/track-format": "workspace:*"
   }
 }

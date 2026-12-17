@@ -14,7 +14,7 @@ A playable browser game: you plus 7 bots race on one street track (Vietnamese to
 | 01 | [Foundation: monorepo, renderer, Rapier, fixed-step sim](phase-01-foundation.md) | — | 1 wk | ✅ 2026-12-17 |
 | 02 | [Bike physics, controls, camera](phase-02-bike-physics-controls.md) | 01 | 2 wk | ✅ 2026-12-17 |
 | 03 | [Realistic look-dev, references, Blender pipeline](phase-03-art-reference-blender-pipeline.md) — bike references done ([bike-design.md](../../docs/bike-design.md)) | — (parallel with 01–02) | 5 wk | ◐ pipeline, look-dev and first asset set done 2026-12-17; 9 bikes remain |
-| 04 | [Track 1 + living street](phase-04-track-and-ambient-world.md) | 02, 03 | 5 wk | ☐ |
+| 04 | [Track 1 + living street](phase-04-track-and-ambient-world.md) | 02, 03 | 5 wk | ◐ built 2026-12-17; browser look-match and a 60 fps lap check remain |
 | 05 | [Combat: weapons, swing side, knockdown](phase-05-combat.md) | 02 | 1.5 wk | ☐ |
 | 06 | [Bots + race flow (8 riders)](phase-06-bots-and-race-flow.md) | 04, 05 | 2 wk | ☐ |
 | 07 | [Backend: accounts, economy, garage](phase-07-backend-economy-garage.md) | 01 (API), 06 (results) | 2 wk | ☐ |

@@ -107,4 +107,37 @@ def build_car(car_id="sedan"):
     return root
 
 
-ASSETS = {"car_sedan": ("vehicles", build_car)}
+def build_truck():
+    """Light cab-over truck with a dropside bed and a canvas tilt, the common city delivery truck."""
+    m = materials.library()
+    m["paint"] = materials.paint((0.55, 0.56, 0.58))
+    glass = materials.pbr("M_car_glass", (0.02, 0.025, 0.03), roughness=0.03, metallic=0.2)
+    canvas = materials.pbr("M_truck_canvas", (0.12, 0.22, 0.14), roughness=0.85)
+    wood = materials.pbr("M_truck_bed", (0.3, 0.2, 0.1), roughness=0.8)
+    wheelbase, track, r = 3.1, 1.6, 0.38
+    root = empty("car_truck", size=0.5)
+    set_props(root, asset_type="car", car_id="truck", lod_distances=[0, 25, 70], wheelbase=wheelbase, wheel_radius=r)
+    front = wheelbase / 2 + 1.05
+    parts = [
+        mesh_object("cab", shapes.cube((1.9, 1.55, 1.55), (0, front - 0.78, 1.45), bevel=0.08), m["paint"], None, 40),
+        mesh_object("cab_low", shapes.cube((1.9, 1.5, 0.55), (0, front - 0.8, 0.85), bevel=0.04), m["paint"], None, 40),
+        mesh_object("windscreen", shapes.cube((1.7, 0.04, 0.75), (0, front + 0.005, 1.68), rotation=(-0.12, 0, 0)), glass, None),
+        mesh_object("chassis", shapes.cube((0.9, 4.9, 0.2), (0, -0.5, 0.55)), m["plastic_black"], None),
+        mesh_object("bed", shapes.cube((2.0, 3.3, 0.12), (0, -1.45, 0.75)), wood, None),
+        mesh_object("bumper", shapes.cube((1.95, 0.14, 0.22), (0, front + 0.02, 0.5), bevel=0.03), m["plastic_black"], None, 40),
+        mesh_object("tilt", shapes.cube((2.02, 3.3, 1.75), (0, -1.45, 1.7), bevel=0.06), canvas, None, 40),
+    ]
+    for sx in (-1, 1):
+        parts.append(mesh_object("side_window", shapes.cube((0.04, 0.8, 0.6), (sx * 0.955, front - 0.55, 1.65)), glass, None))
+        parts.append(mesh_object("dropside", shapes.cube((0.05, 3.3, 0.45), (sx * 1.0, -1.45, 1.0)), wood, None))
+        parts.append(mesh_object("mirror", shapes.cube((0.06, 0.12, 0.3), (sx * 1.12, front - 0.1, 1.6), bevel=0.02), m["plastic_black"], None, 40))
+        parts.append(mesh_object("headlight", shapes.cube((0.3, 0.05, 0.16), (sx * 0.7, front + 0.03, 0.82), bevel=0.02), m["lamp"], None, 40))
+        parts.append(mesh_object("taillight", shapes.cube((0.2, 0.05, 0.12), (sx * 0.85, -3.12, 0.75)), m["tail_lamp"], None))
+    make_lods(join(parts, "body_lod0", root), "body", ratios=(0.4, 0.12), parent=root)
+    for name, x, y in (("FL", 1, 1), ("FR", -1, 1), ("RL", 1, -1), ("RR", -1, -1)):
+        node = empty(f"wheel_{name}", (x * track / 2, y * wheelbase / 2 - 0.4, r), root, 0.1)
+        bp.wheel(node, f"wheel_{name}", m, r, 0.2, 0.13, spokes="alloy", segments=28)
+    return root
+
+
+ASSETS = {"car_sedan": ("vehicles", build_car), "car_truck": ("vehicles", build_truck)}

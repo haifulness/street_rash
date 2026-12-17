@@ -17,7 +17,7 @@ import numpy as np
 from mathutils import Euler, Matrix, Vector
 
 from generators import facade as F
-from srlib import materials
+from srlib import lighting, materials
 from srlib.export import export_glb
 from srlib.paths import BLEND_OUT, BUILD, MATERIALS, RENDERS
 from srlib.scene import join
@@ -26,7 +26,7 @@ OUT = BUILD / "lookdev"
 LIGHTMAP_SIZE = 2048
 BAKE_SAMPLES = 64
 RENDER_SAMPLES = 128
-SUN_CLAMP = 20.0  # HDRI luminance above this is the sun, moved into a lamp (see extract_sun)
+SUN_CLAMP = 20.0  # HDRI luminance above this is the sun, moved into a lamp (srlib/lighting.py)
 WORLD_STRENGTH = 0.8
 EXPOSURE = 0.0
 CAMERA = {"location": (2.3, 9.5, 1.55), "target": (-0.9, -6.0, 2.3), "hfov": 70.0}
@@ -110,72 +110,11 @@ def attach(child_root, parent_socket):
     child_root.rotation_euler = (0, 0, child_root.rotation_euler.z)
 
 
-def extract_sun(path):
-    """Split the HDRI's sun out into a lamp, so both renderers shadow it the same way.
-
-    Pixels brighter than SUN_CLAMP are clamped; the energy removed becomes the lamp: its direction is
-    the energy-weighted mean direction, its strength the irradiance it delivered (W/m^2, times
-    WORLD_STRENGTH), its colour the removed energy's colour. Writes the clamped HDRI for Cycles and a
-    1k copy for the browser. Returns (to_sun, strength, colour, clamped image).
-    """
-    img = bpy.data.images.load(str(path))
-    w, h = img.size
-    px = np.empty(w * h * 4, dtype=np.float32)
-    img.pixels.foreach_get(px)
-    px = px.reshape(h, w, 4)
-    rgb = px[:, :, :3]
-    lum = rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
-    hot = lum > SUN_CLAMP
-    scale = np.where(hot, SUN_CLAMP / np.maximum(lum, 1e-6), 1.0)[:, :, None]
-    excess = rgb * (1 - scale)
-    # Blender equirect: row 0 is the bottom (v = 0); u = atan2(y, -x) / 2pi + 0.5.
-    v = (np.arange(h) + 0.5) / h
-    u = (np.arange(w) + 0.5) / w
-    theta = (v - 0.5) * math.pi
-    phi = (u - 0.5) * 2 * math.pi
-    ct, st = np.cos(theta)[:, None], np.sin(theta)[:, None]
-    dirs = np.stack([-np.cos(phi)[None, :] * ct, np.sin(phi)[None, :] * ct, np.broadcast_to(st, (h, w))], -1)
-    d_omega = (2 * math.pi / w) * (math.pi / h) * np.cos(theta)[:, None]
-    weight = (excess @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)) * d_omega
-    to_sun = Vector((weight[:, :, None] * dirs).sum((0, 1))).normalized()
-    irradiance = (excess * d_omega[:, :, None]).sum((0, 1)) * WORLD_STRENGTH
-    strength = float(irradiance @ np.array([0.2126, 0.7152, 0.0722]))
-    colour = tuple(float(c) for c in irradiance / max(irradiance.max(), 1e-6))
-
-    rgb *= scale
-    img.pixels.foreach_set(px.ravel())
-    img.file_format = "HDR"
-    img.filepath_raw = str(path.with_name(f"{path.stem}_nosun.hdr"))
-    img.save()
-    small = img.copy()
-    small.scale(1024, 512)
-    small.file_format = "HDR"
-    OUT.mkdir(parents=True, exist_ok=True)
-    small.filepath_raw = str(OUT / "env.hdr")
-    small.save()
-    return to_sun, strength, colour, img
-
-
 def setup_light(scene):
-    to_sun, strength, colour, image = extract_sun(MATERIALS / "hdri" / "street_day.hdr")
-    world = bpy.data.worlds.new("lookdev")
-    scene.world = world
-    world.use_nodes = True
-    nt = world.node_tree
-    env = nt.nodes.new("ShaderNodeTexEnvironment")
-    env.image = image
-    nt.links.new(env.outputs["Color"], nt.nodes["Background"].inputs["Color"])
-    nt.nodes["Background"].inputs["Strength"].default_value = WORLD_STRENGTH
-    sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
-    sun.data.energy = strength
-    sun.data.color = colour
-    sun.data.angle = math.radians(0.6)
-    sun.rotation_euler = to_sun.to_track_quat("Z", "Y").to_euler()
-    scene.collection.objects.link(sun)
-    el = math.degrees(math.asin(to_sun.z))
-    az = math.degrees(math.atan2(to_sun.y, to_sun.x))
-    print(f"[lookdev] HDRI sun: elevation {el:.1f} deg, azimuth {az:.1f} deg, {strength:.2f} W/m2, colour {colour}")
-    return to_sun, strength, colour
+    sky = lighting.extract_sun(MATERIALS / "hdri" / "street_day.hdr", OUT / "env.hdr", WORLD_STRENGTH, SUN_CLAMP)
+    lighting.setup_world(scene, sky, WORLD_STRENGTH)
+    print(f"[lookdev] HDRI sun: {sky.describe()}")
+    return sky.to_sun, sky.strength, sky.colour
 
 
 def setup_camera(scene):
@@ -189,71 +128,16 @@ def setup_camera(scene):
     scene.camera = cam
 
 
-def cycles(scene, samples):
-    scene.render.engine = "CYCLES"
-    scene.cycles.samples = samples
-    scene.cycles.use_denoising = True
-    scene.cycles.device = "GPU"
-    prefs = bpy.context.preferences.addons["cycles"].preferences
-    prefs.compute_device_type = "METAL"
-    prefs.get_devices()
-    for d in prefs.devices:
-        d.use = True
-    scene.view_settings.view_transform = "AgX"
-    scene.view_settings.look = "None"
-    scene.view_settings.exposure = EXPOSURE
-
-
-def lightmap_uv(obj):
-    bpy.context.view_layer.objects.active = obj
-    for o in bpy.context.scene.objects:
-        o.select_set(o == obj)
-    uv = obj.data.uv_layers.new(name="Lightmap")
-    obj.data.uv_layers.active = uv
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004, area_weight=0.0, scale_to_bounds=True)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    obj.data.uv_layers.active = obj.data.uv_layers[0]
-    obj.data.uv_layers[0].active_render = True
-
-
 def bake_lightmap(scene, obj, dynamic):
-    img = bpy.data.images.new("lightmap_bake", LIGHTMAP_SIZE, LIGHTMAP_SIZE, float_buffer=True)
-    added = []
-    for mat in obj.data.materials:
-        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
-        node.image = img
-        mat.node_tree.nodes.active = node
-        added.append((mat, node))
+    """Bounce light only: the browser adds the sky from the environment map (see docs/art-guide.md)."""
     for o in dynamic:
         o.hide_render = True
-    cycles(scene, BAKE_SAMPLES)
-    obj.data.uv_layers.active = obj.data.uv_layers["Lightmap"]
-    bpy.context.view_layer.objects.active = obj
-    for o in scene.objects:
-        o.select_set(o == obj)
-    bpy.ops.object.bake(type="DIFFUSE", pass_filter={"INDIRECT"}, margin=6, use_clear=True, uv_layer="Lightmap")
-    obj.data.uv_layers.active = obj.data.uv_layers[0]
-    for mat, node in added:
-        mat.node_tree.nodes.remove(node)
+    lighting.cycles(scene, BAKE_SAMPLES, EXPOSURE)
+    rgb = lighting.bake_diffuse(scene, obj, LIGHTMAP_SIZE, {"INDIRECT"})
     for o in dynamic:
         o.hide_render = False
-    px = np.empty(LIGHTMAP_SIZE * LIGHTMAP_SIZE * 4, dtype=np.float32)
-    img.pixels.foreach_get(px)
-    rgb = px.reshape(-1, 4)[:, :3]
-    scale = float(max(np.percentile(rgb, 99.7), 1e-3))
-    lin = np.clip(rgb / scale, 0, 1)
-    enc = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1 / 2.4) - 0.055)
-    out = bpy.data.images.new("lightmap", LIGHTMAP_SIZE, LIGHTMAP_SIZE, alpha=False)
-    out.colorspace_settings.name = "Non-Color"
-    o = np.ones((LIGHTMAP_SIZE * LIGHTMAP_SIZE, 4), dtype=np.float32)
-    o[:, :3] = enc
-    out.pixels.foreach_set(o.ravel())
-    OUT.mkdir(parents=True, exist_ok=True)
-    out.filepath_raw = str(OUT / "lightmap.png")
-    out.file_format = "PNG"
-    out.save()
+    scale = lighting.lightmap_scale(rgb)
+    lighting.save_lightmap(rgb, LIGHTMAP_SIZE, scale, OUT / "lightmap.png")
     return scale
 
 
@@ -290,12 +174,12 @@ def build_lookdev():
     to_sun, sun_strength, sun_colour = setup_light(scene)
     setup_camera(scene)
 
-    lightmap_uv(street)
+    lighting.lightmap_uv(street)
     scale = bake_lightmap(scene, street, dynamic)
     export_glb(OUT / "street_static.glb", [street])
 
     # Cycles reference
-    cycles(scene, RENDER_SAMPLES)
+    lighting.cycles(scene, RENDER_SAMPLES, EXPOSURE)
     scene.render.resolution_x, scene.render.resolution_y = 1600, 900
     RENDERS.mkdir(parents=True, exist_ok=True)
     scene.render.filepath = str(RENDERS / "lookdev_cycles.png")

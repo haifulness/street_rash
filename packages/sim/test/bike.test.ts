@@ -1,6 +1,6 @@
 import { computeStats } from '@street-rash/shared';
 import { describe, expect, it } from 'vitest';
-import { CRASH_RECOVERY_SEC, Sim, type SimEvent } from '../src';
+import { RIDER_STATE, Sim, SNAPSHOT, type SimEvent } from '../src';
 import { input, makeSim, ofType, pose, PULSE, run, withShapes } from './helpers';
 
 /** Let a fresh bike drop onto its suspension. */
@@ -183,24 +183,64 @@ describe('nitro', () => {
 describe('crashes', () => {
   const wall = { kind: 'box', halfExtents: [10, 1.5, 0.5], position: [0, 1.5, -80] } as const;
 
-  it('knocks the rider off when hitting a wall at speed, then respawns upright', async () => {
+  it('knocks the rider off at a wall; they get up, walk back, stand the bike up and ride on', async () => {
     const sim = await settled({ map: withShapes(wall) });
     const events: SimEvent[] = [];
-    // Full throttle until the crash, then hands off so the respawned bike doesn't ride in again.
-    for (let i = 0; i < 600; i++) {
+    const states: number[] = [];
+    let riderAwayFromBike = 0;
+    // Full throttle until the crash, then hands off so the recovered bike doesn't ride in again.
+    for (let i = 0; i < 900; i++) {
       const crashed = events.some((e) => e.type === 'crash');
       events.push(...run(sim, 1 / 60, input({ throttle: crashed ? 0 : 1 })));
+      const r = sim.snapshot().riders;
+      const state = r[SNAPSHOT.RIDER_STATE]!;
+      if (states.at(-1) !== state) states.push(state);
+      if (state === RIDER_STATE.DOWN) {
+        const d = Math.hypot(r[SNAPSHOT.RIDER_POS]! - r[0]!, r[SNAPSHOT.RIDER_POS + 2]! - r[2]!);
+        riderAwayFromBike = Math.max(riderAwayFromBike, d);
+      }
     }
     const crashes = ofType(events, 'crash');
     expect(crashes).toHaveLength(1);
     expect(crashes[0]!.cause).toBe('impact');
-    const respawns = ofType(events, 'respawn');
-    expect(respawns).toHaveLength(1);
-    expect((respawns[0]!.tick - crashes[0]!.tick) / 60).toBeCloseTo(CRASH_RECOVERY_SEC, 1);
+    // Every step of the recovery, in order, then riding again.
+    expect(states).toEqual([
+      RIDER_STATE.RIDING,
+      RIDER_STATE.THROWN,
+      RIDER_STATE.DOWN,
+      RIDER_STATE.GETTING_UP,
+      RIDER_STATE.WALKING,
+      RIDER_STATE.LIFTING,
+      RIDER_STATE.MOUNTING,
+      RIDER_STATE.RIDING,
+    ]);
+    // The rider lands apart from the bike: the two are separate.
+    expect(riderAwayFromBike).toBeGreaterThan(0.5);
+    const remounts = ofType(events, 'remount');
+    expect(remounts).toHaveLength(1);
+    const seconds = (remounts[0]!.tick - crashes[0]!.tick) / 60;
+    expect(seconds).toBeGreaterThan(3);
+    expect(seconds).toBeLessThan(9);
     run(sim, 1);
     expect(sim.riderStatus(0).crashed).toBe(false);
     expect(pose(sim).uprightness).toBeGreaterThan(0.99);
-    expect(pose(sim).z).toBeGreaterThan(-80); // on the near side of the wall
+    // Back on the bike where it came to rest by the wall, not sent back to an earlier spot.
+    expect(pose(sim).z).toBeGreaterThan(-80);
+    expect(pose(sim).z).toBeLessThan(-60);
+  });
+
+  it('keeps the other riders racing while one is down', async () => {
+    const sim = await settled({ map: withShapes(wall), bikes: [PULSE, PULSE] });
+    let downTicks = 0;
+    let other = 0;
+    for (let i = 0; i < 600; i++) {
+      sim.step([input({ throttle: 1 }), input({ throttle: 0.4 })]);
+      if (!sim.riderStatus(0).crashed) continue;
+      downTicks++;
+      other = Math.max(other, sim.riderStatus(1).forwardSpeed);
+    }
+    expect(downTicks).toBeGreaterThan(60);
+    expect(other).toBeGreaterThan(5);
   });
 
   it('ignores throttle and nitro while knocked off', async () => {

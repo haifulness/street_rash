@@ -1,8 +1,11 @@
+import type { AgentContact } from './ambient/ambient';
 import type { BikeEvent } from './bike/controller';
 
 /** Things that happened during a tick, for audio, HUD and effects to react to. */
 export type SimEvent =
   | { type: 'riderSpawned'; tick: number; riderId: number }
+  /** A rider touched an ambient agent (and was knocked off if faster than AGENT_CRASH_SPEED). */
+  | ({ type: 'agentHit'; tick: number } & AgentContact)
   | (BikeEvent & { tick: number; riderId: number });
 
 export class EventQueue {

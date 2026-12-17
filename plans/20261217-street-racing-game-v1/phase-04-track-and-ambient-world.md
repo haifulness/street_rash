@@ -33,3 +33,23 @@ Context: [architecture §8, §9.3, §13](../../docs/system-architecture.md)
 - Trimesh collision on large chunks can be slow — split per chunk, keep `_col` simple.
 - Track size: realistic textures and lightmaps make tracks large — KTX2 everywhere, chunk streaming, keep ≤ 150 MB per track.
 - Re-baking lightmaps is slow — bake per chunk on a script so one change re-bakes one chunk.
+
+## Outcome (2026-12-17)
+Built; two checks remain (below).
+
+- **Track:** `generators/track.py` generates Old Quarter Run (2749 m, 3 laps): 14 chunks, ~1170 buildings, 2410 instanced props, 2106 collision boxes, all markers. `export_track.py` writes `track.json`, chunk GLBs with per-vertex baked light, a shared `materials.glb`, a proxy, props, the sky and a LUT (art-guide §9). It is 85 MB after optimisation, against a budget of 150 MB. The full export with bake takes ~3 min.
+- **Lighting:** per-vertex bake instead of lightmap textures (art-guide §5). In the browser the bake goes in as irradiance × π. Matte materials get no environment light. Cascaded sun shadows; AgX; the 33³ LUT after the sRGB step.
+- **Sim:**
+  - `mapFromTrack` builds the collision: surface trimeshes with friction per surface, boxes, bump cylinders, spawn grid.
+  - `Ambient` runs 184 agents: traffic with gap keeping, walkers with crossings and flinching, dogs that chase, cows kept in their zones. 150 m activation radius; crash on contact.
+  - The rider/bike split with a get-up-and-remount recovery replaces the respawn (architecture §6.3).
+- **Client:** chunk streaming with lod0/lod1 and proxies; instanced tinted props; pooled agent views; the rider as a separate human model. Dev URL options: `?map=proving`, `?autopilot`, `?reference` (the Cycles reference camera), `?seed=`.
+- **Measured:**
+  - 118–120 fps on WebGPU (Apple M-series) at the start of the track, with 10 of 14 chunks loaded.
+  - A sim tick costs ≈ 0.2 ms with one rider and 184 agents.
+  - A headless autopilot completes a lap of collision with no agents.
+
+Remaining:
+- **Look-match with the Cycles reference.** Overall level and wall colours are close after the π fix. Still open: sunlit façades read brighter, distance haze is stronger, and the sun angle on the right-hand row may differ. Compare with `?reference` against `assets/renders/vn-old-quarter_cycles_graded.png`.
+- **A full lap at speed at 60 fps with every agent type seen.** Measuring needs the game in a visible window. The autopilot does not avoid traffic (bots come in phase 06), so it keeps crashing into scooters.
+- The look-dev page feeds its lightmap without the × π. Its bounce light is likely about 3× too dark; fix it when the look-dev is re-signed.

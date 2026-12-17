@@ -8,6 +8,8 @@
   "agent_cow": { "lod0": 12000, "lod1": 4000, "texture": 2048 },
   "car": { "lod0": 30000, "lod1": 10000, "lod2": 2000, "texture": 2048 },
   "prop": { "lod0": 20000, "lod1": 8000, "texture": 2048 },
+  "track_chunk": { "lod0": 260000, "lod1": 80000 },
+  "track_proxy": { "lod0": 40000 },
   "lookdev": { "lod0": 1500000, "texture": 4096 },
   "download": { "garageMiB": 40 }
 }

@@ -50,6 +50,11 @@ export class AssetLibrary {
     return entry;
   }
 
+  /** Loads a model without keeping it: for streamed content the caller disposes of. */
+  loadOnce(path: string): Promise<GLTF> {
+    return this.loader.loadAsync(`${BASE}assets/${path}`);
+  }
+
   /** Loads the model if it is built, else resolves to undefined. */
   async tryLoad(path: string): Promise<GLTF | undefined> {
     return this.has(path) ? this.load(path) : undefined;

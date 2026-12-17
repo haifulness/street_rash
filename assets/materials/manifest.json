@@ -9,9 +9,12 @@
     "corrugated_iron": "corrugated_iron",
     "rusty_metal": "rusty_metal_02",
     "fabric_denim": "denmin_fabric_02",
-    "leather": "brown_leather"
+    "leather": "brown_leather",
+    "grass": "grass_ground",
+    "laterite": "red_laterite_soil_stones"
   },
   "hdris": {
-    "street_day": "wide_street_01"
+    "street_day": "wide_street_01",
+    "street_late": "shanghai_riverside"
   }
 }

@@ -1,9 +1,7 @@
 import type { BikeModel, BikeStats } from '@street-rash/shared';
-import { MOUNT_Y, SNAPSHOT, type SimSnapshot } from '@street-rash/sim';
+import { MOUNT_Y, SNAPSHOT, SNAPSHOT_STRIDE, type SimSnapshot } from '@street-rash/sim';
 import {
-  AnimationMixer,
   BoxGeometry,
-  Color,
   CylinderGeometry,
   Group,
   Mesh,
@@ -19,6 +17,7 @@ import {
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { assetRoot, instantiate, LodSwitch } from './assets';
 import { applyInterpolatedPose, lerpField } from './interpolate';
+import { RiderView, type RiderPose } from './rider-view';
 
 const tyre = new MeshStandardMaterial({ color: 0x1b1b1b, roughness: 0.9 });
 const metal = new MeshStandardMaterial({ color: 0x8a9099, roughness: 0.35, metalness: 0.8 });
@@ -48,6 +47,8 @@ interface PartsPose {
 }
 
 interface BikeParts {
+  /** Where the rider sits: the rider's origin goes here while riding. */
+  readonly seat: Object3D;
   pose(p: PartsPose): void;
   tick(dt: number, cameraDistance: number): void;
 }
@@ -58,11 +59,14 @@ interface BikeParts {
  */
 export class BikeView {
   readonly root = new Group();
+  /** The rider, a separate object: on the seat while riding, on the ground after a crash. */
+  readonly rider: RiderView | undefined;
   /** Rolls around the tyre contact line, so leaning looks like leaning, not tipping at the hip. */
   private readonly lean = new Group();
   private readonly parts: BikeParts;
   private readonly pose: PartsPose = { fork: 0, spin: 0, compressionFront: 0, compressionRear: 0 };
   private readonly worldPos = new Vector3();
+  private readonly ridingPose: RiderPose = { state: 0, phase: 0, position: new Vector3(), yaw: 0 };
 
   constructor(
     private readonly index: number,
@@ -79,16 +83,14 @@ export class BikeView {
     this.root.add(this.lean);
     this.lean.position.y = groundY;
     this.parts = models.bike
-      ? new ModelParts(
-          this.lean,
-          stats,
-          model,
-          color,
-          models.bike,
-          models.rider,
-          models.outfit ?? 0,
-        )
-      : new PlaceholderParts(this.lean, groundY, stats, model, color);
+      ? new ModelParts(this.lean, stats, model, color, models.bike)
+      : new PlaceholderParts(this.lean, groundY, stats, model, color, !models.rider);
+    if (models.rider) this.rider = new RiderView(models.rider, models.outfit ?? 0, model.seatPose);
+  }
+
+  /** The objects to add to the scene. */
+  get objects(): Object3D[] {
+    return this.rider ? [this.root, this.rider.root] : [this.root];
   }
 
   update(prev: SimSnapshot, curr: SimSnapshot, alpha: number): void {
@@ -101,12 +103,25 @@ export class BikeView {
     this.pose.compressionFront = lerpField(prev, curr, alpha, i, SNAPSHOT.COMPRESSION_FRONT);
     this.pose.compressionRear = lerpField(prev, curr, alpha, i, SNAPSHOT.COMPRESSION_REAR);
     this.parts.pose(this.pose);
+    if (this.rider) {
+      const o = (f: number) => lerpField(prev, curr, alpha, i, f);
+      this.ridingPose.state = curr.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_STATE] ?? 0;
+      this.ridingPose.phase =
+        this.ridingPose.state === (prev.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_STATE] ?? 0)
+          ? o(SNAPSHOT.RIDER_PHASE)
+          : (curr.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_PHASE] ?? 0);
+      this.ridingPose.position.set(o(SNAPSHOT.RIDER_POS), o(SNAPSHOT.RIDER_POS + 1), o(SNAPSHOT.RIDER_POS + 2));
+      this.ridingPose.yaw = curr.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_YAW] ?? 0;
+    }
   }
 
   /** Per-frame work independent of the sim: rider animation and level of detail. */
   tick(dt: number, camera: Object3D): void {
     this.root.getWorldPosition(this.worldPos);
-    this.parts.tick(dt, this.worldPos.distanceTo(camera.position));
+    const distance = this.worldPos.distanceTo(camera.position);
+    this.parts.tick(dt, distance);
+    this.root.updateMatrixWorld(true);
+    this.rider?.update(this.ridingPose, this.parts.seat, dt, distance);
   }
 }
 
@@ -128,8 +143,8 @@ class ModelParts implements BikeParts {
   private readonly restCompressionRear: number;
   private readonly frontSpinRatio: number;
   private readonly lods: LodSwitch[] = [];
-  private readonly mixer: AnimationMixer | undefined;
   private readonly q = new Quaternion();
+  readonly seat: Object3D;
 
   constructor(
     parent: Object3D,
@@ -137,8 +152,6 @@ class ModelParts implements BikeParts {
     model: BikeModel,
     color: ColorRepresentation,
     bikeGltf: GLTF,
-    riderGltf: GLTF | undefined,
-    outfit: number,
   ) {
     const scene = instantiate(bikeGltf);
     const root = assetRoot(scene);
@@ -183,20 +196,7 @@ class ModelParts implements BikeParts {
     });
     this.lods.push(new LodSwitch(root));
 
-    if (riderGltf) {
-      const riderScene = instantiate(riderGltf);
-      const rider = assetRoot(riderScene);
-      // Seat the rider's root on the socket; its own facing rotation stays.
-      node('socket_seat').add(rider);
-      rider.position.set(0, 0, 0);
-      dressRider(rider, outfit);
-      this.lods.push(new LodSwitch(rider));
-      const clip = riderGltf.animations.find((a) => a.name === model.seatPose);
-      if (clip) {
-        this.mixer = new AnimationMixer(rider);
-        this.mixer.clipAction(clip).play();
-      }
-    }
+    this.seat = node('socket_seat');
   }
 
   pose(p: PartsPose): void {
@@ -219,43 +219,9 @@ class ModelParts implements BikeParts {
       .multiply(this.q.setFromAxisAngle(X, spin * this.frontSpinRatio));
   }
 
-  tick(dt: number, cameraDistance: number): void {
-    this.mixer?.update(dt);
+  tick(_dt: number, cameraDistance: number): void {
     for (const lod of this.lods) lod.update(cameraDistance);
   }
-}
-
-interface Outfit {
-  jacket: number[];
-  pants: number[];
-  gloves: number[];
-  boots: number[];
-  helmet: number[];
-}
-
-/** Gives this rider its own copies of the outfit materials, coloured from the model's outfit presets. */
-export function dressRider(rider: Object3D, outfit: number): void {
-  const outfits = (rider.userData['outfits'] as Outfit[] | undefined) ?? [];
-  const preset = outfits.length ? outfits[outfit % outfits.length] : undefined;
-  const copies = new Map<Material, Material>();
-  rider.traverse((n) => {
-    if (!(n instanceof Mesh)) return;
-    n.castShadow = true;
-    // Skinned bounds are the bind pose; the seated pose can leave them, so never cull.
-    n.frustumCulled = false;
-    if (!preset) return;
-    const mat = n.material as Material;
-    let copy = copies.get(mat);
-    if (!copy) {
-      copy = mat.clone();
-      const slot = mat.name.replace(/^M_/, '') as keyof Outfit;
-      const rgb = preset[slot];
-      if (rgb && copy instanceof MeshStandardMaterial)
-        copy.color = new Color().setRGB(rgb[0]!, rgb[1]!, rgb[2]!);
-      copies.set(mat, copy);
-    }
-    n.material = copy;
-  });
 }
 
 /** Primitive stand-in built from the bike's real dimensions, for bikes without a model yet. */
@@ -265,6 +231,7 @@ class PlaceholderParts implements BikeParts {
   private readonly rear = new Group();
   private readonly frontWheel: Mesh;
   private readonly rearWheel: Mesh;
+  readonly seat = new Group();
 
   constructor(
     lean: Object3D,
@@ -272,6 +239,7 @@ class PlaceholderParts implements BikeParts {
     private readonly stats: BikeStats,
     model: BikeModel,
     color: ColorRepresentation,
+    boxRider: boolean,
   ) {
     const paint = new MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.3 });
     const half = stats.wheelbase / 2;
@@ -317,7 +285,12 @@ class PlaceholderParts implements BikeParts {
     body.add(frame, tank, seat, engine, tail);
     for (const mesh of [frame, tank, seat, engine, tail]) mesh.castShadow = true;
 
-    // Rider: torso, head (helmet), arms to the bars
+    // The rider model sits on the seat's top surface.
+    this.seat.position.set(0, seat.position.y + 0.04, half * 0.3);
+    body.add(this.seat);
+    if (!boxRider) return;
+
+    // No rider model built: a primitive rider (torso, helmet, legs)
     const rider = new Group();
     rider.position.set(0, seat.position.y + 0.05, half * 0.3);
     rider.rotation.x = -TORSO_PITCH[model.seatPose];

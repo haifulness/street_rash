@@ -78,10 +78,11 @@ for (const src of await files(BUILD)) {
   );
 }
 
-// manifest of runtime models, so the client only requests files that exist
+// manifest of runtime models, so the client only requests files that exist (a track's own files are
+// listed by its track.json)
 const runtime = (await files(OUT))
   .map((f) => relative(OUT, f))
-  .filter((f) => f.endsWith('.glb') && !f.startsWith('lookdev/'))
+  .filter((f) => f.endsWith('.glb') && !f.startsWith('lookdev/') && !/^tracks\/[^/]+\//.test(f))
   .sort();
 await writeFile(join(OUT, 'manifest.json'), `${JSON.stringify({ models: runtime }, null, 2)}\n`);
 console.log(`manifest ${runtime.length} models`);

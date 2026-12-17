@@ -65,6 +65,8 @@ def wall_with_openings(width, height, depth, openings, mat, y=0.0, uv=2.5):
 
 
 def shop(m, sign=0, seed=1):
+    """Ground-floor shop. `sign` picks a plain coloured fascia; None leaves the fascia for a sign
+    mesh added on top (the track uses a text atlas)."""
     rnd = random.Random(seed)
     parts = []
     pier = 0.35
@@ -73,8 +75,9 @@ def shop(m, sign=0, seed=1):
     parts.append(block("lintel", (W, WALL_D, 0.7), (0, -WALL_D / 2, SHOP_H - 0.35), m["plaster"]))
     parts.append(block("cornice", (W, 0.12, 0.1), (0, 0.04, SHOP_H - 0.02), m["plaster"], bevel=0.02))
     # fascia sign
-    sign_mat = materials.pbr(f"M_sign_{sign}", SIGN_COLOURS[sign % len(SIGN_COLOURS)], roughness=0.45, coat=0.5)
-    parts.append(mesh_object("sign", shapes.cube((W - 0.5, 0.08, 0.55), (0, 0.12, SHOP_H - 0.95), bevel=0.015), sign_mat, None, 30))
+    if sign is not None:
+        sign_mat = materials.pbr(f"M_sign_{sign}", SIGN_COLOURS[sign % len(SIGN_COLOURS)], roughness=0.45, coat=0.5)
+        parts.append(mesh_object("sign", shapes.cube((W - 0.5, 0.08, 0.55), (0, 0.12, SHOP_H - 0.95), bevel=0.015), sign_mat, None, 30))
     parts.append(mesh_object("sign_border", shapes.cube((W - 0.4, 0.06, 0.62), (0, 0.08, SHOP_H - 0.95)), m["iron"], None))
     # rolled shutter housing + side rails
     parts.append(block("shutter_box", (W - 2 * pier, 0.30, 0.32), (0, -0.08, SHOP_H - 0.87), m["shutter"], 1.5))
@@ -94,7 +97,7 @@ def shop(m, sign=0, seed=1):
         for i in range(10):
             g = rnd.choice(goods)
             parts.append(mesh_object("good", shapes.cube((0.12 + rnd.random() * 0.15, 0.2, 0.15 + rnd.random() * 0.2),
-                                                         (x + sx * 0.3, -1.0 - rnd.random() * 1.8, 0.4 + 0.45 * (i % 4)), bevel=0.01), g, None))
+                                                         (x + sx * 0.3, -1.0 - rnd.random() * 1.8, 0.4 + 0.45 * (i % 4))), g, None))
     parts.append(block("counter", (1.6, 0.6, 0.9), (0.3, -0.9, 0.6), m["wood"], 1.0))
     parts.append(block("step", (W - 2 * pier, 0.3, 0.15), (0, 0.05, 0.075), m["concrete"], 2.0))
     return parts
@@ -224,7 +227,11 @@ def tree(seed=5, height=6.5):
 
 
 def stool(colour=(0.05, 0.2, 0.6)):
-    plastic = materials.pbr(f"M_stool_{colour[2]:.2f}", colour, roughness=0.45)
+    """Plastic stool. With colour None the plastic is near-white `M_tint_plastic`, for tinting per instance."""
+    if colour is None:
+        plastic = materials.pbr("M_tint_plastic", (0.85, 0.85, 0.85), roughness=0.45)
+    else:
+        plastic = materials.pbr(f"M_stool_{colour[2]:.2f}", colour, roughness=0.45)
     seat = shapes.cylinder(0.14, 0.03, 16, "Z", location=(0, 0, 0.26), bevel=0.01)
     legs = shapes.revolve([(0.12, 0.0), (0.15, 0.0), (0.13, 0.25), (0.11, 0.25)], 16, "Z", closed_profile=True)
     return [mesh_object("stool", shapes.merge(seat, legs), plastic, None, 40)]
@@ -237,6 +244,46 @@ def table():
         for sy in (-1, 1):
             t = shapes.merge(t, shapes.cylinder(0.015, 0.42, 6, "Z", location=(sx * 0.26, sy * 0.26, 0.21)))
     return [mesh_object("table", t, top, None, 40)]
+
+
+def stall(seed=11):
+    """Street vendor stall: folding table with produce baskets under a canvas umbrella."""
+    rnd = random.Random(seed)
+    wood = materials.pbr("M_wood_dark", (0.12, 0.06, 0.03), roughness=0.6)
+    metal = materials.pbr("M_iron_paint", (0.02, 0.025, 0.02), roughness=0.5)
+    canvas = materials.pbr("M_tint_canvas", (0.85, 0.85, 0.85), roughness=0.8)
+    weave = materials.pbr("M_basket", (0.42, 0.3, 0.15), roughness=0.9)
+    produce = [materials.pbr(f"M_produce_{i}", c, roughness=0.55) for i, c in
+               enumerate([(0.55, 0.06, 0.03), (0.75, 0.5, 0.05), (0.2, 0.42, 0.08), (0.6, 0.35, 0.05)])]
+    parts = [mesh_object("top", shapes.cube((1.6, 0.8, 0.04), (0, 0, 0.72)), wood, None)]
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append(mesh_object("leg", shapes.cylinder(0.018, 0.7, 6, "Z", location=(sx * 0.74, sy * 0.34, 0.35)), metal, None))
+    for i, x in enumerate((-0.5, 0.0, 0.5)):
+        parts.append(mesh_object("basket", shapes.cylinder(0.22, 0.12, 14, "Z", location=(x, 0, 0.8), radius2=0.26), weave, None, 40))
+        fruit = [shapes.sphere(0.045 + rnd.random() * 0.02, 8, 5, location=(x + rnd.uniform(-0.15, 0.15), rnd.uniform(-0.15, 0.15), 0.88 + rnd.random() * 0.05))
+                 for _ in range(9)]
+        parts.append(mesh_object("produce", shapes.merge(*fruit), produce[(i + seed) % len(produce)], None, 60))
+    parts.append(mesh_object("pole", shapes.cylinder(0.02, 2.3, 8, "Z", location=(0.7, 0.3, 1.15)), metal, None))
+    umbrella = shapes.revolve([(0.0, 2.45), (1.2, 2.15), (1.25, 2.1)], 16, "Z", location=(0.7, 0.3, 0.0))
+    parts.append(mesh_object("umbrella", umbrella, canvas, None, 50))
+    return parts
+
+
+def cart():
+    """Glass-box food cart on two bicycle wheels, the way banh mi and snack carts look."""
+    metal = materials.pbr("M_cart_steel", (0.6, 0.6, 0.62), metallic=1.0, roughness=0.3)
+    glass = materials.pbr("M_window_glass", (0.05, 0.06, 0.07), roughness=0.05, metallic=0.4)
+    paint = materials.pbr("M_tint_cart", (0.85, 0.85, 0.85), roughness=0.4)
+    rubber = materials.pbr("M_rubber_cart", (0.02, 0.02, 0.02), roughness=0.9)
+    parts = [mesh_object("body", shapes.cube((1.2, 0.6, 0.7), (0, 0, 0.75), bevel=0.02), paint, None, 30),
+             mesh_object("case", shapes.cube((1.1, 0.5, 0.5), (0, 0, 1.36)), glass, None),
+             mesh_object("case_top", shapes.cube((1.2, 0.6, 0.03), (0, 0, 1.63)), metal, None)]
+    for sx in (-1, 1):
+        parts.append(mesh_object("wheel", shapes.cylinder(0.3, 0.04, 20, "Y", location=(sx * 0.42, -0.36, 0.3)), rubber, None, 40))
+        parts.append(mesh_object("handle", shapes.tube([(sx * 0.25, 0.3, 1.0), (sx * 0.25, 0.75, 0.95)], 0.015, 6, 1), metal, None))
+    parts.append(mesh_object("leg", shapes.cylinder(0.02, 0.4, 6, "Z", location=(0, 0.25, 0.2)), metal, None))
+    return parts
 
 
 def module(name, parts, x=0.0, ratios=(0.4,)):
@@ -262,6 +309,9 @@ def build_kit():
         ("tree", tree()),
         ("stool", stool()),
         ("table", table()),
+        ("stool_tint", stool(None)),
+        ("stall", stall()),
+        ("cart", cart()),
     ):
         module(name, parts, x)
         x += 6.0

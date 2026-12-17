@@ -23,7 +23,7 @@ import {
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { WebGPURenderer } from 'three/webgpu';
 import { AssetLibrary, assetRoot, instantiate } from '../render/assets';
-import { dressRider } from '../render/bike-view';
+import { dressRider } from '../render/rider-view';
 
 interface Placement {
   asset: string;

@@ -324,41 +324,37 @@ def cow():
 
 # --- pedestrian ---------------------------------------------------------------------------------------------------
 def pedestrian():
+    human_agent("pedestrian", dict(gender=0.0, age=0.75, muscle=0.4, weight=0.6, height=0.4, cupsize=0.2),
+                {"jacket": ("M_shirt", (0.35, 0.12, 0.1)), "pants": ("M_trousers", (0.04, 0.04, 0.05)),
+                 "boots": ("M_sandals", (0.08, 0.05, 0.03))}, hat="conical")
+
+
+def jogger():
+    human_agent("jogger", dict(gender=1.0, age=0.4, muscle=0.6, weight=0.4, height=0.6, cupsize=0.5),
+                {"jacket": ("M_sport_top", (0.02, 0.25, 0.55)), "pants": ("M_shorts", (0.03, 0.03, 0.035)),
+                 "boots": ("M_trainers", (0.7, 0.7, 0.72))}, hat="cap", run=True)
+
+
+def human_agent(kind, body_params, outfit, hat=None, run=False):
+    """An MPFB person with idle, walk (or jog) and flinch clips."""
     from generators import rider as H
 
-    body, rig = H.make_human(gender=0.0, age=0.75, muscle=0.4, weight=0.6, height=0.4, cupsize=0.2)
-    rig.name = "pedestrian_rig"
+    body, rig = H.make_human(**body_params)
+    rig.name = f"{kind}_rig"
     for pb in rig.pose.bones:
         pb.rotation_mode = "QUATERNION"
-    mats = {
-        "jacket": materials.pbr("M_shirt", (0.35, 0.12, 0.1), roughness=0.8),
-        "pants": materials.pbr("M_trousers", (0.04, 0.04, 0.05), roughness=0.8),
-        "gloves": materials.pbr("M_skin", (0.42, 0.27, 0.19), roughness=0.5),
-        "boots": materials.pbr("M_sandals", (0.08, 0.05, 0.03), roughness=0.6),
-        "skin": materials.pbr("M_skin", (0.42, 0.27, 0.19), roughness=0.5),
-    }
+    skin = materials.pbr("M_skin", (0.42, 0.27, 0.19), roughness=0.5)
+    mats = {region: materials.pbr(name, colour, roughness=0.8) for region, (name, colour) in outfit.items()}
+    mats.update(gloves=skin, skin=skin)
     H.assign_regions(body, rig, mats)
-    # conical hat (non la) on the head bone
-    head = rig.pose.bones["head"]
-    top = rig.matrix_world @ head.tail
-    straw = materials.pbr("M_straw", (0.62, 0.52, 0.33), roughness=0.85)
-    hat = shapes.revolve([(0.0, 0.17), (0.23, 0.0), (0.24, -0.004), (0.0, 0.16)], 32, "Z", closed_profile=True,
-                         location=(top.x, top.y + 0.01, top.z - 0.15))
-    from srlib.scene import mesh_object
-    hat_obj = mesh_object("hat", hat, straw, None, 30)
-    bpy.context.view_layer.update()
-    world = hat_obj.matrix_world.copy()
-    hat_obj.parent = rig
-    hat_obj.parent_type = "BONE"
-    hat_obj.parent_bone = "head"
-    bpy.context.view_layer.update()
-    hat_obj.matrix_world = world
+    if hat:
+        head_wear(rig, hat)
 
     def arms_down():
         R.rotate(rig.pose.bones["upperarm_l"], (0, 1, 0), math.radians(38))
         R.rotate(rig.pose.bones["upperarm_r"], (0, 1, 0), math.radians(-38))
 
-    def walk_frames():
+    def gait_frames(cycle, thigh, calf, arm, bob, lean, elbow):
         frames = []
         steps = 16
         for i in range(steps + 1):
@@ -366,13 +362,17 @@ def pedestrian():
             a = 2 * math.pi * t
             R.reset_pose(rig)
             arms_down()
-            R.translate(rig.pose.bones["pelvis"], (0, 0, 0.018 * math.cos(2 * a) - 0.02))
+            R.rotate(rig.pose.bones["spine_01"], (1, 0, 0), math.radians(lean))
+            if elbow:
+                R.rotate(rig.pose.bones["lowerarm_l"], (1, 0, 0), math.radians(-elbow))
+                R.rotate(rig.pose.bones["lowerarm_r"], (1, 0, 0), math.radians(-elbow))
+            R.translate(rig.pose.bones["pelvis"], (0, 0, bob * math.cos(2 * a) - 0.02))
             for side, ph in (("l", 0.0), ("r", math.pi)):
                 s = math.sin(a + ph)
-                R.rotate(rig.pose.bones[f"thigh_{side}"], (1, 0, 0), math.radians(-24) * s)
-                R.rotate(rig.pose.bones[f"calf_{side}"], (1, 0, 0), math.radians(40) * max(0.0, math.cos(a + ph)))
-                R.rotate(rig.pose.bones[f"upperarm_{'r' if side == 'l' else 'l'}"], (1, 0, 0), math.radians(-18) * s)
-            frames.append((round(t * 32), capture(rig)))
+                R.rotate(rig.pose.bones[f"thigh_{side}"], (1, 0, 0), math.radians(-thigh) * s)
+                R.rotate(rig.pose.bones[f"calf_{side}"], (1, 0, 0), math.radians(calf) * max(0.0, math.cos(a + ph)))
+                R.rotate(rig.pose.bones[f"upperarm_{'r' if side == 'l' else 'l'}"], (1, 0, 0), math.radians(-arm) * s)
+            frames.append((round(t * cycle), capture(rig)))
         return frames
 
     def idle_frames():
@@ -398,22 +398,53 @@ def pedestrian():
         shy = capture(rig)
         return [(0, rest), (5, shy), (15, shy), (26, rest)]
 
-    for name, frames in (("idle", idle_frames()), ("walk", walk_frames()), ("flinch", flinch_frames())):
+    clips = [("idle", idle_frames()), ("walk", gait_frames(32, 24, 40, 18, 0.018, 0, 0)), ("flinch", flinch_frames())]
+    if run:
+        # ~2.8 steps/s: one stride (two steps) every 21 frames at 30 fps.
+        clips.append(("jog", gait_frames(21, 38, 85, 32, 0.035, 8, 75)))
+    for name, frames in clips:
         write_clip(rig, name, frames)
 
-    root = empty("agent_pedestrian", size=0.2)
+    root = empty(f"agent_{kind}", size=0.2)
     rig.parent = root
     root.rotation_euler = (0, 0, math.pi)
     for i, target in ((0, 13500), (1, 4800)):
-        lod = decimated_copy(body, f"pedestrian_lod{i}", target, rig)
+        lod = decimated_copy(body, f"{kind}_lod{i}", target, rig)
         lod.data.name = lod.name
     bpy.data.objects.remove(body, do_unlink=True)
-    set_props(root, asset_type="agent", agent_kind="pedestrian", lod_distances=[0, 20], clip_fps=FPS)
+    set_props(root, asset_type="agent", agent_kind=kind, lod_distances=[0, 20], clip_fps=FPS)
     bpy.context.scene.render.fps = FPS
+
+
+def head_wear(rig, kind):
+    """Non la ("conical") or a running cap ("cap") on the head bone. The MPFB body faces -Y here."""
+    from srlib.scene import mesh_object
+    head = rig.pose.bones["head"]
+    top = rig.matrix_world @ head.tail
+    if kind == "conical":
+        straw = materials.pbr("M_straw", (0.62, 0.52, 0.33), roughness=0.85)
+        hat = shapes.revolve([(0.0, 0.17), (0.23, 0.0), (0.24, -0.004), (0.0, 0.16)], 32, "Z", closed_profile=True,
+                             location=(top.x, top.y + 0.01, top.z - 0.15))
+        hat_obj = mesh_object("hat", hat, straw, None, 30)
+    else:
+        cloth = materials.pbr("M_cap", (0.85, 0.85, 0.86), roughness=0.7)
+        z0 = top.z - 0.115
+        dome = shapes.revolve([(0.0, 0.122), (0.055, 0.112), (0.09, 0.08), (0.104, 0.03), (0.106, 0.0), (0.0, 0.0)], 24, "Z",
+                              closed_profile=True, location=(top.x, top.y + 0.005, z0))
+        brim = shapes.cube((0.17, 0.09, 0.012), (top.x, top.y - 0.135, z0 + 0.012), rotation=(0.15, 0, 0), bevel=0.004)
+        hat_obj = mesh_object("hat", shapes.merge(dome, brim), cloth, None, 40)
+    bpy.context.view_layer.update()
+    world = hat_obj.matrix_world.copy()
+    hat_obj.parent = rig
+    hat_obj.parent_type = "BONE"
+    hat_obj.parent_bone = "head"
+    bpy.context.view_layer.update()
+    hat_obj.matrix_world = world
 
 
 ASSETS = {
     "agent_dog": ("agents", dog),
     "agent_cow": ("agents", cow),
     "agent_pedestrian": ("agents", pedestrian),
+    "agent_jogger": ("agents", jogger),
 }

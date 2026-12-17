@@ -1,12 +1,16 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { NEUTRAL_INPUT, SIM_DT, type BikeStats, type InputCommand } from '@street-rash/shared';
 import { Bike, type BikeEvent } from './bike/controller';
-import { CRASH_RECOVERY_TICKS } from './bike/crash';
 import type { NitroPhase } from './bike/nitro';
 import { EventQueue, type SimEvent } from './events';
 import { sanitizeInput } from './input';
+import type { TrackMeta } from '@street-rash/track-format';
+import { Ambient, type RiderView } from './ambient/ambient';
+import type { RiderState } from './bike/recovery';
+import { AGENT_STRIDE, type AgentKind } from './ambient/kinds';
 import { buildMap, type StaticMap } from './map';
 import { PROVING_GROUND } from './maps/proving-ground';
+import { mapFromTrack } from './maps/track';
 import { Rng } from './rng';
 import { v3 } from './vec';
 
@@ -22,8 +26,14 @@ export interface SimOptions {
   seed: number;
   /** One entry per rider; rider i rides bikes[i]. */
   bikes: readonly BikeStats[];
+  /** Static level; defaults to the track's collision, else the proving ground. */
   map?: StaticMap;
+  /** The circuit: collision and starting grid (unless `map` is given), and its ambient agents. */
+  track?: TrackMeta;
 }
+
+/** Riders hitting an ambient agent faster than this are knocked off; slower is a nudge. */
+export const AGENT_CRASH_SPEED = 3;
 
 /** Per-rider layout of `SimSnapshot.riders`. */
 export const SNAPSHOT = {
@@ -42,13 +52,23 @@ export const SNAPSHOT = {
   COMPRESSION_REAR: 11,
   /** signed forward speed, m/s */
   SPEED: 12,
+  /** RIDER_STATE: on the bike, or what the knocked-off rider is doing */
+  RIDER_STATE: 13,
+  /** 0..1 progress through that state */
+  RIDER_PHASE: 14,
+  /** the knocked-off rider's feet x, y, z (meaningless while riding) */
+  RIDER_POS: 15,
+  /** the knocked-off rider's heading, rad */
+  RIDER_YAW: 18,
 } as const;
-export const SNAPSHOT_STRIDE = 13;
+export const SNAPSHOT_STRIDE = 19;
 
 export interface SimSnapshot {
   tick: number;
   /** riderCount × SNAPSHOT_STRIDE values */
   riders: Float64Array;
+  /** agentCount × AGENT_STRIDE values (see AGENT); kinds in `Sim.agentKinds` */
+  agents: Float32Array;
 }
 
 /** Non-interpolated rider state for the HUD. */
@@ -56,8 +76,10 @@ export interface RiderStatus {
   forwardSpeed: number;
   grounded: boolean;
   crashed: boolean;
-  /** 0..1 of the recovery time elapsed while crashed. */
+  /** Rough 0..1 progress back onto the bike after a crash (1 while riding). */
   recovery: number;
+  /** RIDER_STATE: riding, or what the knocked-off rider is doing. */
+  riderState: RiderState;
   nitro: { phase: NitroPhase; fraction: number };
 }
 
@@ -75,15 +97,27 @@ export class Sim {
   private readonly events = new EventQueue();
   private readonly bikes: Bike[] = [];
   private readonly bikeEvents: BikeEvent[] = [];
+  private readonly ambient?: Ambient;
+  private readonly riderViews: RiderView[] = [];
   private tickCount = 0;
 
   private constructor(options: SimOptions) {
     this.rng = new Rng(options.seed);
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.world.timestep = SIM_DT;
-    this.map = options.map ?? PROVING_GROUND;
+    this.map = options.map ?? (options.track ? mapFromTrack(options.track) : PROVING_GROUND);
     buildMap(this.world, this.map);
     options.bikes.forEach((stats, i) => this.spawnRider(i, stats));
+    if (options.track) {
+      // Its own generator, so adding agents never changes other random draws.
+      this.ambient = new Ambient(this.world, options.track, new Rng((options.seed ^ 0x9e3779b9) >>> 0));
+    }
+    this.riderViews = this.bikes.map(() => ({ x: 0, y: 0, z: 0, vx: 0, vz: 0, crashed: false }));
+  }
+
+  /** Kind of each ambient agent, by agent index. */
+  get agentKinds(): readonly AgentKind[] {
+    return this.ambient?.kinds ?? [];
   }
 
   /** Create a sim. Awaits the physics module on first use. */
@@ -111,20 +145,39 @@ export class Sim {
       );
       this.flushBikeEvents(i);
     }
+    if (this.ambient) {
+      this.viewRiders();
+      this.ambient.update(this.riderViews);
+    }
     this.world.step();
     this.tickCount++;
     for (let i = 0; i < this.bikes.length; i++) {
       this.bikes[i]!.postStep(this.bikeEvents);
       this.flushBikeEvents(i);
     }
+    if (this.ambient) {
+      this.viewRiders();
+      const colliders = this.bikes.map((b) => b.collider);
+      for (const hit of this.ambient.contacts(colliders, this.riderViews)) {
+        this.events.push({ type: 'agentHit', tick: this.tickCount, ...hit });
+        if (hit.relativeSpeed > AGENT_CRASH_SPEED) {
+          this.bikes[hit.riderId]!.knockOff('agent', this.bikeEvents);
+          this.flushBikeEvents(hit.riderId);
+        }
+      }
+    }
   }
 
   /** Copy rider transforms and visual state into `out` (reused when its size matches). */
   snapshot(out?: SimSnapshot): SimSnapshot {
     const size = this.bikes.length * SNAPSHOT_STRIDE;
+    const agentSize = (this.ambient?.count ?? 0) * AGENT_STRIDE;
     const snap: SimSnapshot =
-      out && out.riders.length === size ? out : { tick: 0, riders: new Float64Array(size) };
+      out && out.riders.length === size && out.agents.length === agentSize
+        ? out
+        : { tick: 0, riders: new Float64Array(size), agents: new Float32Array(agentSize) };
     snap.tick = this.tickCount;
+    this.ambient?.snapshot(snap.agents);
     for (let i = 0; i < this.bikes.length; i++) {
       const bike = this.bikes[i]!;
       const t = bike.body.translation();
@@ -145,6 +198,12 @@ export class Sim {
           front.compression,
           rear.compression,
           bike.forwardSpeed,
+          bike.recovery.state,
+          bike.recovery.phase,
+          bike.recovery.position.x,
+          bike.recovery.position.y,
+          bike.recovery.position.z,
+          bike.recovery.yaw,
         ],
         i * SNAPSHOT_STRIDE,
       );
@@ -158,7 +217,8 @@ export class Sim {
       forwardSpeed: bike.forwardSpeed,
       grounded: bike.grounded,
       crashed: bike.crashed,
-      recovery: bike.crashed ? 1 - bike.crashTicksLeft / CRASH_RECOVERY_TICKS : 1,
+      recovery: bike.recovery.progress,
+      riderState: bike.recovery.state,
       nitro: { phase: bike.nitro.phase, fraction: bike.nitro.fraction },
     };
   }
@@ -189,11 +249,31 @@ export class Sim {
   }
 
   private spawnRider(index: number, stats: BikeStats): void {
-    // Two-wide starting grid behind the origin, facing -Z.
-    const x = (index % 2 === 0 ? -1 : 1) * (GRID_SPACING_X / 2);
-    const z = Math.floor(index / 2) * GRID_SPACING_Z;
-    this.bikes.push(new Bike(this.world, stats, v3(x, Bike.spawnHeight(stats), z), 0));
+    const slot = this.map.spawns?.[index];
+    if (slot) {
+      const [x, y, z] = slot.position;
+      this.bikes.push(new Bike(this.world, stats, v3(x, y + Bike.spawnHeight(stats), z), slot.yaw));
+    } else {
+      // Two-wide starting grid behind the origin, facing -Z.
+      const x = (index % 2 === 0 ? -1 : 1) * (GRID_SPACING_X / 2);
+      const z = Math.floor(index / 2) * GRID_SPACING_Z;
+      this.bikes.push(new Bike(this.world, stats, v3(x, Bike.spawnHeight(stats), z), 0));
+    }
     this.events.push({ type: 'riderSpawned', tick: this.tickCount, riderId: index });
+  }
+
+  private viewRiders(): void {
+    this.bikes.forEach((bike, i) => {
+      const t = bike.body.translation();
+      const v = bike.body.linvel();
+      const view = this.riderViews[i]!;
+      view.x = t.x;
+      view.y = t.y;
+      view.z = t.z;
+      view.vx = v.x;
+      view.vz = v.z;
+      view.crashed = bike.crashed;
+    });
   }
 
   private flushBikeEvents(riderId: number): void {

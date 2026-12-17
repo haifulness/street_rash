@@ -17,12 +17,12 @@ import {
   type V3,
 } from '../vec';
 import {
-  CRASH_RECOVERY_TICKS,
   detectCrash,
   SAFE_POINT_INTERVAL_TICKS,
   type CrashCause,
 } from './crash';
 import { Nitro } from './nitro';
+import { headingOf, Recovery } from './recovery';
 import { stabilize } from './stabilizer';
 import { makeWheels, MOUNT_Y, updateWheel, type Wheel } from './suspension';
 
@@ -35,6 +35,8 @@ const CHASSIS_HALF_WIDTH = 0.3;
 const CHASSIS_HALF_HEIGHT = 0.4;
 const CHASSIS_CENTER_Y = 0.25;
 const CHASSIS_OVERHANG = 0.1;
+/** Seat height above the body origin, where a thrown rider leaves the bike. */
+const SEAT_HEIGHT = 0.55;
 const CHASSIS_ROUNDING = 0.08;
 /** Centre of mass relative to the body origin, around engine height. */
 const COM_OFFSET_Y = -0.05;
@@ -66,7 +68,8 @@ export type BikeEvent =
   | { type: 'nitroEnd' }
   | { type: 'nitroReady' }
   | { type: 'crash'; cause: CrashCause }
-  | { type: 'respawn' };
+  /** The rider is back on the bike after a crash. */
+  | { type: 'remount' };
 
 /** One rider's bike: a single dynamic body held up by two raycast wheels. */
 export class Bike {
@@ -76,8 +79,10 @@ export class Bike {
   readonly nitro: Nitro;
   stats: BikeStats;
 
+  /** True from a crash until the rider is back on the bike. */
   crashed = false;
-  crashTicksLeft = 0;
+  /** The knocked-off rider: thrown, getting up, walking back, lifting the bike, climbing on. */
+  readonly recovery = new Recovery();
   /** Signed speed along the bike's heading, m/s. */
   forwardSpeed = 0;
 
@@ -145,7 +150,7 @@ export class Bike {
   /** Apply this tick's controls. Call before `world.step()`. */
   preStep(world: RAPIER.World, input: InputCommand, events: BikeEvent[]): void {
     if (this.crashed) {
-      this.updateCrashed(events);
+      this.updateCrashed(world, events);
       return;
     }
 
@@ -309,9 +314,17 @@ export class Bike {
     }
   }
 
+  /** Knock the rider off now (contact with an ambient agent). No effect while already down. */
+  knockOff(cause: CrashCause, events: BikeEvent[]): void {
+    if (!this.crashed) this.crash(cause, events);
+  }
+
   private crash(cause: CrashCause, events: BikeEvent[]): void {
     this.crashed = true;
-    this.crashTicksLeft = CRASH_RECOVERY_TICKS;
+    const t = this.body.translation();
+    const rot = this.body.rotation();
+    const seat = add(v3(t.x, t.y, t.z), rotate(rot, v3(0, SEAT_HEIGHT, 0)));
+    this.recovery.start(seat, this.body.linvel(), headingOf(rot));
     if (this.nitro.cancel()) events.push({ type: 'nitroEnd' });
     for (const wheel of this.wheels) {
       wheel.grounded = false;
@@ -321,23 +334,30 @@ export class Bike {
     events.push({ type: 'crash', cause });
   }
 
-  private updateCrashed(events: BikeEvent[]): void {
+  private updateCrashed(world: RAPIER.World, events: BikeEvent[]): void {
     // Cooldown keeps running while down.
     const nitroChange = this.nitro.update(false, false);
     if (nitroChange === 'ready') events.push({ type: 'nitroReady' });
-    this.crashTicksLeft--;
-    if (this.crashTicksLeft > 0) return;
-
-    const { position, yaw } = this.safePoint;
-    this.body.setTranslation(add(position, v3(0, 0.3, 0)), true);
-    this.body.setRotation(yawQuat(yaw), true);
-    this.body.setLinvel(v3(), true);
-    this.body.setAngvel(v3(), true);
+    this.forwardSpeed = 0;
+    this.lean = 0;
+    this.forkAngle = 0;
+    const back = this.recovery.update(world, this.body, {
+      yaw: this.safePoint.yaw,
+      height: Bike.spawnHeight(this.stats),
+      fallback: this.safePoint.position,
+    });
+    // While the rider stands it up and climbs on, the bike goes where they put it.
+    const held = this.recovery.bikePose();
+    if (held) {
+      this.body.setTranslation(held.position, true);
+      this.body.setRotation(held.rotation, true);
+      this.body.setLinvel(v3(), true);
+      this.body.setAngvel(v3(), true);
+    }
+    if (!back) return;
     this.velocityBeforeStep = v3();
     this.crashed = false;
-    this.lean = 0;
-    this.forwardSpeed = 0;
     this.ticksSinceSafePoint = 0;
-    events.push({ type: 'respawn' });
+    events.push({ type: 'remount' });
   }
 }

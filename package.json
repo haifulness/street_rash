@@ -15,7 +15,7 @@
     "format": "prettier --write .",
     "test": "pnpm -r test",
     "assets:build": "bash assets/scripts/build.sh",
-    "assets:check": "node assets/scripts/check-budgets.mjs"
+    "assets:check": "node assets/scripts/check-budgets.mjs && tsx assets/scripts/check-tracks.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -23,6 +23,7 @@
     "@gltf-transform/core": "4.5.1",
     "@gltf-transform/extensions": "4.5.1",
     "@gltf-transform/functions": "4.5.1",
+    "@street-rash/track-format": "workspace:*",
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "ktx-parse": "^2.0.0",

@@ -146,7 +146,7 @@ On **Space**, if the weapon is off cooldown:
 ### 6.3 Health & knockdown
 
 - Rider `health` 0–100. Weapon hits and hard crashes reduce it.
-- **Knockdown** (from crash or health ≤ 0): stabiliser released, rider tumbles, after ~2.5 s the rider respawns on the racing line slightly behind the crash point with partial health.
+- **Knockdown** (from crash or health ≤ 0) never ends the race. The rider and the bike come apart: the bike tumbles under physics; the rider (a separate human model) is thrown clear, slides to a stop, lies still for a moment, gets up, walks to wherever the bike came to rest, stands it up facing the race direction and climbs back on, about 4–6 s in all. Everyone else keeps racing meanwhile. Only a bike that has left the course (more than 30 m from the last good riding spot, or fallen through the world) is brought back to that spot. As built: `packages/sim/src/bike/recovery.ts` (deterministic; the rider's state, progress, position and heading are in the snapshot as `SNAPSHOT.RIDER_*`) and `apps/client/src/render/rider-view.ts`. Partial health after a knockdown comes with combat.
 - Optional disarm: knocking down a rider has a chance to drop their weapon for pickup (open question — see §12).
 
 ### 6.4 Ambient creatures and people
@@ -170,6 +170,17 @@ Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (
 - **Speed bumps:** fixed colliders authored in Blender.
 - **Simulation LOD:** full behaviour within ~150 m of the player; frozen/hidden beyond; pooled instances to keep GC and draw calls low.
 - Spawn zones, densities and agent types are authored per track as metadata (§9.3).
+
+**As built (`packages/sim/src/ambient/`):** one `Ambient` per race, created from `track.json` with its own seeded generator so agents never change other random draws. Each agent is a kinematic Rapier body moved before the physics step:
+- Traffic follows its lane with an intelligent-driver model, keeping a gap to the vehicle ahead and treating riders in its lane as vehicles.
+- Walkers follow sidewalks and sometimes cross at crossings. A fast rider nearby makes them flinch: they step aside or freeze.
+- Dogs chase a passing rider for a few seconds within a leash of their spot, then trot home. Cows graze and amble inside their zone.
+
+Agents more than 150 m from every rider are frozen and their colliders disabled.
+
+After the step, a new contact between a rider and an agent emits `agentHit`. Above 3 m/s relative speed it also knocks the rider off (`crash` with cause `agent`). Hit people and dogs fall down for a few seconds; vehicles and cows stop. The snapshot carries every agent's position, heading, speed, state and active flag (`SimSnapshot.agents`). The client draws the nearest active agents of each kind from a fixed pool of models (`apps/client/src/render/agent-view.ts`).
+
+With 184 agents on Old Quarter Run, a sim tick costs ≈ 0.2 ms for one rider and ≈ 0.4 ms for eight (Apple M-series, Node).
 
 ## 9. Asset Pipeline (Blender)
 
@@ -305,7 +316,7 @@ v1 ships track 1; others follow once the pipeline is proven.
 ## 14. Open Questions
 
 1. Weapon acquisition: fixed loadout chosen in the garage, picked up on track, or stolen on knockdown?
-2. Can bots/players be knocked off for good (DNF), or always respawn?
+2. Can bots/players be knocked off for good (DNF)? (For now a knocked-off rider always gets back on.)
 3. Mobile/touch and gamepad support — when?
 4. Monetization (none / cosmetics only)?
 

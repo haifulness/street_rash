@@ -1,15 +1,13 @@
 import { SIM_HZ } from '@street-rash/shared';
 import { dot, length, v3, WORLD_UP, type V3 } from '../vec';
 
-/** Seconds a knocked-off rider spends on the ground before respawning. */
-export const CRASH_RECOVERY_SEC = 2.5;
-export const CRASH_RECOVERY_TICKS = Math.round(CRASH_RECOVERY_SEC * SIM_HZ);
 /** Beyond this tilt from vertical the bike counts as fallen over (65°). */
 const MAX_UPRIGHT_TILT_COS = Math.cos((65 * Math.PI) / 180);
-/** How often the respawn point is refreshed while riding cleanly. */
+/** How often the last good riding spot (where a lost bike is brought back) is refreshed. */
 export const SAFE_POINT_INTERVAL_TICKS = SIM_HZ;
 
-export type CrashCause = 'impact' | 'fell';
+/** impact: hit something solid; fell: tipped over; agent: ran into a pedestrian, animal or vehicle. */
+export type CrashCause = 'impact' | 'fell' | 'agent';
 
 /**
  * Decide whether the last physics step knocked the rider off.

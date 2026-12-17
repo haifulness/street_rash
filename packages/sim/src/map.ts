@@ -25,7 +25,24 @@ export type StaticShape =
       yaw?: number;
       friction?: number;
       tag?: string;
+    }
+  | {
+      /** Triangle mesh in world space: road surfaces, terrain. */
+      kind: 'trimesh';
+      /** x, y, z per vertex. */
+      vertices: Float32Array;
+      /** Three vertex indices per triangle. */
+      indices: Uint32Array;
+      friction?: number;
+      tag?: string;
     };
+
+/** A starting-grid slot. Yaw 0 faces -Z. */
+export interface SpawnPoint {
+  /** Ground position; the bike is placed above it. */
+  position: Vec3Tuple;
+  yaw: number;
+}
 
 /**
  * Rapier shape casts (used by the wheels) start missing against boxes this large: measured clean up to
@@ -36,6 +53,8 @@ export const MAX_BOX_HALF_EXTENT = 500;
 export interface StaticMap {
   name: string;
   shapes: readonly StaticShape[];
+  /** Starting grid, pole first. Without it riders line up two-wide behind the origin facing -Z. */
+  spawns?: readonly SpawnPoint[];
 }
 
 export function buildMap(world: RAPIER.World, map: StaticMap): void {
@@ -51,13 +70,15 @@ export function buildMap(world: RAPIER.World, map: StaticMap): void {
       }
       const [rx, ry, rz] = shape.rotation ?? [0, 0, 0];
       desc = RAPIER.ColliderDesc.cuboid(hx, hy, hz).setRotation(eulerQuat(rx, ry, rz));
+    } else if (shape.kind === 'trimesh') {
+      desc = RAPIER.ColliderDesc.trimesh(shape.vertices, shape.indices);
     } else {
       // Rapier cylinders run along Y; roll 90° about Z to lay them along X, then apply yaw.
       desc = RAPIER.ColliderDesc.cylinder(shape.halfLength, shape.radius).setRotation(
         eulerQuat(0, shape.yaw ?? 0, Math.PI / 2),
       );
     }
-    const [x, y, z] = shape.position;
+    const [x, y, z] = shape.kind === 'trimesh' ? [0, 0, 0] : shape.position;
     world.createCollider(desc.setTranslation(x, y, z).setFriction(shape.friction ?? 0.9), body);
   }
 }

@@ -1,6 +1,8 @@
 import type { StaticMap, StaticShape } from '@street-rash/sim';
 import {
   BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
   CylinderGeometry,
   Euler,
   GridHelper,
@@ -32,6 +34,7 @@ export function createMapView(map: StaticMap): Group {
 }
 
 function shapeMesh(shape: StaticShape): Mesh {
+  if (shape.kind === 'trimesh') return trimeshMesh(shape);
   const material = MATERIALS[shape.tag ?? 'default'] ?? MATERIALS.default!;
   let mesh: Mesh;
   if (shape.kind === 'box') {
@@ -49,5 +52,15 @@ function shapeMesh(shape: StaticShape): Mesh {
   mesh.position.set(...shape.position);
   mesh.receiveShadow = true;
   mesh.castShadow = shape.tag !== 'ground';
+  return mesh;
+}
+
+function trimeshMesh(shape: Extract<StaticShape, { kind: 'trimesh' }>): Mesh {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(shape.vertices, 3));
+  geometry.setIndex(new BufferAttribute(shape.indices, 1));
+  geometry.computeVertexNormals();
+  const mesh = new Mesh(geometry, MATERIALS[shape.tag ?? 'ground'] ?? MATERIALS.ground!);
+  mesh.receiveShadow = true;
   return mesh;
 }

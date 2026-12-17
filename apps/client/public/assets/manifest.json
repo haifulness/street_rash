@@ -2,12 +2,14 @@
   "models": [
     "agents/agent_cow.glb",
     "agents/agent_dog.glb",
+    "agents/agent_jogger.glb",
     "agents/agent_pedestrian.glb",
     "bikes/sparrow-110.glb",
     "bikes/striker-900.glb",
     "riders/rider.glb",
     "tracks/street_kit.glb",
     "vehicles/car_sedan.glb",
+    "vehicles/car_truck.glb",
     "weapons/weapon_bat.glb",
     "weapons/weapon_bottle.glb",
     "weapons/weapon_hand.glb"

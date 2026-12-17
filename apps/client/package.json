@@ -13,6 +13,7 @@
   "dependencies": {
     "@street-rash/shared": "workspace:*",
     "@street-rash/sim": "workspace:*",
+    "@street-rash/track-format": "workspace:*",
     "lil-gui": "^0.21.0",
     "three": "^0.187.0"
   },

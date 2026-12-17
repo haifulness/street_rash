@@ -24,7 +24,7 @@ def _bikes():
 def registry():
     reg = {}
     reg.update(_bikes())
-    for module in ("rider", "weapons", "agents", "car", "facade", "lookdev"):
+    for module in ("rider", "weapons", "agents", "car", "facade", "lookdev", "track"):
         try:
             mod = __import__(f"generators.{module}", fromlist=["ASSETS"])
         except ModuleNotFoundError as e:
