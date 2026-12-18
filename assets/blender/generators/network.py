@@ -13,7 +13,7 @@ from mathutils import Vector
 from mathutils.kdtree import KDTree
 
 STEP = 2.0
-ROAD_HALF = 6.0
+ROAD_HALF = 3.6  # two lanes, one each way
 WALK = 3.0
 ROLES = ("route", "branch", "side")
 
@@ -42,28 +42,29 @@ ZONE_SPANS = {"edge": (21, 24), "market": (25, 27)}
 # Other ways round part of the route. End points are snapped onto the route.
 BRANCHES = [
     # A back street outside the wiggly west boulevard, a block further out: about as long as the main way.
-    {"id": "back_street", "kind": "street", "half": 4.5, "walk": 2.2,
+    # Shortcuts are single lane: one-way traffic, the race's way.
+    {"id": "back_street", "kind": "street", "half": 2.2, "walk": 2.2,
      "control": [(-451, 330), (-482, 300), (-515, 245), (-517, 120), (-515, 25), (-500, -50), (-470, -110)]},
     # A ngõ cutting the inside of the north-east corner: shorter, 3.2 m wide and cluttered.
     {"id": "alley", "kind": "alley", "half": 1.6, "walk": 0.45,
      "control": [(0, 272), (-18, 300), (-42, 350), (-62, 392), (-78, 424)]},
     # Over the square's plaza, south of the fountain, where the route goes round the ring.
-    {"id": "square_cut", "kind": "plaza", "half": 3.0, "walk": 0.0,
+    {"id": "square_cut", "kind": "plaza", "half": 2.0, "walk": 0.0,
      "control": [ring_point(0), (-228, 413), (-250, 407), (-272, 413), ring_point(180)]},
 ]
 
 # Streets off the route. An end within SNAP metres of another street is snapped onto it.
 SIDE_STREETS = [
     # The south half of the roundabout, one way, counter-clockwise like the route's half.
-    {"id": "ring_south", "kind": "street", "half": 6.0, "walk": 3.0,
+    {"id": "ring_south", "kind": "street", "half": 3.6, "walk": 3.0,
      "control": [ring_point(180), ring_point(225), ring_point(270), ring_point(315), ring_point(360)]},
-    {"id": "ma_may_n", "kind": "street", "half": 4.5, "walk": 2.0, "control": [ring_point(90), (-250, 545)]},
-    {"id": "ma_may_s", "kind": "street", "half": 4.5, "walk": 2.0, "control": [ring_point(270), (-250, 300)]},
-    {"id": "hang_bac", "kind": "street", "half": 4.5, "walk": 2.0, "control": [(-88, 140), (88, 140)]},
-    {"id": "hang_dao", "kind": "street", "half": 4.5, "walk": 2.0, "control": [(-130, -238), (-130, -418)]},
-    {"id": "ta_hien", "kind": "street", "half": 4.5, "walk": 2.0, "control": [(100, -140), (100, -285)]},
+    {"id": "ma_may_n", "kind": "street", "half": 3.6, "walk": 2.0, "control": [ring_point(90), (-250, 545)]},
+    {"id": "ma_may_s", "kind": "street", "half": 3.6, "walk": 2.0, "control": [ring_point(270), (-250, 300)]},
+    {"id": "hang_bac", "kind": "street", "half": 3.6, "walk": 2.0, "control": [(-88, 140), (88, 140)]},
+    {"id": "hang_dao", "kind": "street", "half": 3.6, "walk": 2.0, "control": [(-130, -238), (-130, -418)]},
+    {"id": "ta_hien", "kind": "street", "half": 3.6, "walk": 2.0, "control": [(100, -140), (100, -285)]},
     # Over the boulevard's underpass, crossing the back street at grade.
-    {"id": "hang_gai", "kind": "street", "half": 4.5, "walk": 2.0, "control": [(-590, 120), (-375, 120)]},
+    {"id": "hang_gai", "kind": "street", "half": 3.6, "walk": 2.0, "control": [(-590, 120), (-375, 120)]},
 ]
 SNAP = 3.0
 
@@ -91,8 +92,8 @@ PLAZA_RADIUS = RING - ROAD_HALF
 FOUNTAIN_RADIUS = 5.0
 
 LANE_SPEED = 9.0  # m/s
-ROUTE_LANE = 4.0  # traffic lane centres either side of the route's centre line
-STREET_LANE = 2.25
+ROUTE_LANE = 1.8  # traffic lane centres either side of the route's centre line
+STREET_LANE = 1.8
 
 
 def catmull(points, closed, per_metre=2.0):
@@ -542,22 +543,28 @@ class Network:
                     continue
                 n = max(2, int((s1 - s0) / STEP))
                 base = f"lane_{st.id}_{int(s0):03d}"
-                fwd = [st.line.at(s0 + (s1 - s0) * k / n, STREET_LANE) for k in range(n + 1)]
-                rev = [st.line.at(s1 - (s1 - s0) * k / n, STREET_LANE * -1) for k in range(n + 1)]
+                # A single-lane shortcut is one way, down its middle, the race's way.
+                one_way = st.role == "branch"
+                lane = 0.0 if one_way else STREET_LANE
+                fwd = [st.line.at(s0 + (s1 - s0) * k / n, lane) for k in range(n + 1)]
                 pieces.append(({"id": base + "_f", "direction": 1, "closed": False, "points": fwd}, j0, j1))
-                pieces.append(({"id": base + "_r", "direction": 1, "closed": False, "points": rev}, j1, j0))
+                if not one_way:
+                    rev = [st.line.at(s1 - (s1 - s0) * k / n, -lane) for k in range(n + 1)]
+                    pieces.append(({"id": base + "_r", "direction": 1, "closed": False, "points": rev}, j1, j0))
+        ids = {ln["id"] for ln, _, _ in pieces}
         twin = {ln["id"]: ln["id"][:-1] + ("r" if ln["id"].endswith("f") else "f") for ln, _, _ in pieces}
+        twin = {k: v for k, v in twin.items() if v in ids}
         for ln, _, j in pieces:
             if j is None:
-                ln["next"] = [twin[ln["id"]]]  # a dead end: turn round
+                ln["next"] = [twin[ln["id"]]] if ln["id"] in twin else []  # a dead end: turn round
                 continue
             jn = self.junctions[j]
-            onward = [o["id"] for o, start, _ in pieces if start == j and o["id"] != twin[ln["id"]]]
+            onward = [o["id"] for o, start, _ in pieces if start == j and o["id"] != twin.get(ln["id"])]
             if route in jn.streets:
                 onward += ["lane_01"] if self.on_ring(jn) else ["lane_01", "lane_02"]
             elif ring in jn.streets:
                 onward.append("lane_02")
-            ln["next"] = onward or [twin[ln["id"]]]
+            ln["next"] = onward or ([twin[ln["id"]]] if ln["id"] in twin else [])
         lanes += [ln for ln, _, _ in pieces]
         for ln in lanes:
             ln.setdefault("next", [])

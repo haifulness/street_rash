@@ -111,6 +111,24 @@ def quad_bm(corners, bm=None):
     return bm
 
 
+def fork_arrow(side):
+    """A painted fork arrow as polygons in (along, right) metres from its tail: a straight arrow, and an
+    arm leaving it at 30° toward `side` (+1 right, -1 left) with its own head."""
+    w = 0.16
+    shapes = [[(0.0, -w), (3.2, -w), (3.2, w), (0.0, w)],
+              [(3.2, -0.55), (3.2, 0.55), (4.9, 0.0)]]
+    a = math.radians(30)
+    du, dv = math.cos(a), side * math.sin(a)  # along the arm
+    nu, nv = -dv, du  # across it
+    u0, u1 = 1.0, 3.4  # the arm's length along its own direction
+    shapes.append([(u0 * du - w * nu, u0 * dv - w * nv), (u1 * du - w * nu, u1 * dv - w * nv),
+                   (u1 * du + w * nu, u1 * dv + w * nv), (u0 * du + w * nu, u0 * dv + w * nv)])
+    tip = 4.8
+    shapes.append([(u1 * du - 0.5 * nu, u1 * dv - 0.5 * nv), (u1 * du + 0.5 * nu, u1 * dv + 0.5 * nv),
+                   (tip * du, tip * dv)])
+    return shapes
+
+
 def image_material(name, path, roughness=0.5):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -432,10 +450,8 @@ class TrackBuilder:
                 continue
             line = st.line
             others = [o for o in net.streets if o is not st]
-            if st.role == "route":
-                solid = [-(st.half - 0.25), st.half - 0.35]
-                dashed = [-st.half / 3 - 0.05, st.half / 3 - 0.05]
-            elif st.id == "ring_south":
+            if st.role == "branch" or st.id == "ring_south":
+                # One-way: a single lane on a shortcut, the roundabout's half one way round.
                 solid, dashed = [-(st.half - 0.25), st.half - 0.35], []
             else:
                 solid, dashed = [-(st.half - 0.25), st.half - 0.35], [-0.05]
@@ -469,6 +485,24 @@ class TrackBuilder:
                          line.at(b, 0, z)], bm)
                 w = st.walk / 2 if st.walk else 0.5
                 self.crossings.append((arm.point(u0 + 1.5, -(st.half + w), KERB_H), arm.point(u0 + 1.5, st.half + w, KERB_H)))
+        # Fork arrows on the route before each branch leaves it, in the lanes running the race's way:
+        # straight on, with a second arm angled off toward the branch.
+        route = net.route
+        rl = route.line
+        for st in net.streets:
+            if st.role != "branch":
+                continue
+            _, _, right = rl.frame(st.from_s)
+            probe = st.line.at(min(18.0, st.line.length))
+            side = 1.0 if (probe - rl.at(st.from_s)).dot(right) >= 0 else -1.0
+            for back in (40.0, 22.0):
+                s0 = st.from_s - back
+                if rl.raised(s0, 6.0):
+                    continue
+                for lane in (route.half / 2,):
+                    bm = bms.setdefault(self.chunk_of(rl.at(s0, lane)), bmesh.new())
+                    for shape in fork_arrow(side):
+                        quad_bm([rl.road(s0 + u, lane + v, z) for u, v in shape], bm)
         for k, bm in bms.items():
             bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
             for f in bm.faces:
@@ -1191,9 +1225,9 @@ class TrackBuilder:
             ring = [pl["centre"] + Vector((math.cos(a), math.sin(a), 0)) * (pl["radius"] - 1.0)
                     for a in (2 * math.pi * q / 32 for q in range(32))]
             curve(pl["id"], ring, True, col)
-        # Starting grid: two abreast, 4 m apart, behind the line.
+        # Starting grid: two abreast, 3.2 m apart, behind the line.
         for k in range(8):
-            p, t, r = c.frame(-7 - 4 * (k // 2))
+            p, t, r = c.frame(-7 - 3.2 * (k // 2))
             marker(f"spawn_{k + 1:02d}", p + r * (-1.3 if k % 2 == 0 else 1.3), Line.yaw(t), col)
         # Gates every ~125 m, only where every way round shares the route.
         spans = [(st.from_s, st.to_s) for st in net.streets if st.role == "branch"]

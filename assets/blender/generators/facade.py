@@ -116,13 +116,13 @@ def floor_balcony(m):
     parts.append(block("slab", (3.3, 0.9, 0.15), (0, 0.45, -0.075), m["plaster"], 2.5))
     rail = []
     for z in (0.08, 1.0):
-        rail.append(shapes.tube([(-1.6, 0.85, z), (1.6, 0.85, z)], 0.018, 6, 1))
+        rail.append(shapes.tube([(-1.6, 0.85, z), (1.6, 0.85, z)], 0.018, 4, 1))
     for sx in (-1, 1):
-        rail.append(shapes.tube([(sx * 1.6, 0.0, 1.0), (sx * 1.6, 0.85, 1.0)], 0.018, 6, 1))
-        rail.append(shapes.tube([(sx * 1.6, 0.85, 0.0), (sx * 1.6, 0.85, 1.0)], 0.02, 6, 1))
-    # Balusters: 3-sided bars every 0.24 m read as round at street distance.
-    for i in range(14):
-        x = -1.56 + i * 0.24
+        rail.append(shapes.tube([(sx * 1.6, 0.0, 1.0), (sx * 1.6, 0.85, 1.0)], 0.018, 4, 1))
+        rail.append(shapes.tube([(sx * 1.6, 0.85, 0.0), (sx * 1.6, 0.85, 1.0)], 0.02, 4, 1))
+    # Balusters: 3-sided bars every 0.3 m read as round at street distance.
+    for i in range(11):
+        x = -1.5 + i * 0.3
         rail.append(shapes.tube([(x, 0.85, 0.08), (x, 0.85, 1.0)], 0.009, 3, 1, caps=False))
     parts.append(mesh_object("railing", shapes.merge(*rail), m["iron"], None))
     pot = materials.pbr("M_pot", (0.45, 0.15, 0.06), roughness=0.8)
@@ -144,12 +144,12 @@ def floor_window(m, shutters_open=(True, False)):
             # louvred shutter leaves: hinged at the opening edge, open against the wall or closed in the opening
             hinge_x = x + sx * w / 2
             slats = []
-            for i in range(6):
-                zz = z + 0.1 + i * (h - 0.2) / 5
+            for i in range(5):
+                zz = z + 0.1 + i * (h - 0.2) / 4
                 if open_:
-                    slats.append(shapes.cube((w / 2, 0.012, 0.18), (hinge_x + sx * w / 4, 0.03, zz), rotation=(0.6, 0, 0)))
+                    slats.append(shapes.cube((w / 2, 0.012, 0.22), (hinge_x + sx * w / 4, 0.03, zz), rotation=(0.6, 0, 0)))
                 else:
-                    slats.append(shapes.cube((w / 2, 0.012, 0.18), (x + sx * w / 4, -0.02, zz), rotation=(0.6, 0, 0)))
+                    slats.append(shapes.cube((w / 2, 0.012, 0.22), (x + sx * w / 4, -0.02, zz), rotation=(0.6, 0, 0)))
             frame_x = hinge_x + sx * w / 4 if open_ else x + sx * w / 4
             frame_y = 0.03 if open_ else -0.02
             slats.append(shapes.cube((w / 2, 0.03, 0.05), (frame_x, frame_y, z + 0.02)))
@@ -162,7 +162,7 @@ def roof(m):
     parts = [block("parapet", (W, 0.2, ROOF_H), (0, -0.1, ROOF_H / 2), m["plaster"]),
              block("coping", (W + 0.06, 0.3, 0.08), (0, -0.1, ROOF_H + 0.04), m["plaster_grey"], 1.0),
              block("roof_slab", (W, 6.0, 0.2), (0, -3.1, 0.1), m["concrete"], 2.0)]
-    parts.append(mesh_object("tank", shapes.cylinder(0.5, 1.4, 12, "X", location=(0.6, -1.4, 1.35), bevel=0.04), m["steel"], None, 40))
+    parts.append(mesh_object("tank", shapes.cylinder(0.5, 1.4, 8, "X", location=(0.6, -1.4, 1.35), bevel=0.04), m["steel"], None, 40))
     for x in (0.1, 1.1):
         parts.append(block("stand", (0.08, 0.8, 0.8), (x, -1.4, 0.6), m["rust"], 1.0))
     return parts
