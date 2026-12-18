@@ -1,4 +1,4 @@
-import { getWeapon, NEUTRAL_INPUT, type InputCommand } from '@street-rash/shared';
+import { getWeapon, NEUTRAL_INPUT, SIM_HZ, type InputCommand } from '@street-rash/shared';
 import {
   MAIN_ROUTE,
   MAX_RISE,
@@ -74,6 +74,30 @@ const LEAVE_SPEED = 7;
 const HUNT_NITRO_GAP = 8;
 /** A hunting cop lines up beside its target from this far back, metres. */
 const HUNT_LINE_UP = 25;
+/** An attacking bot goes after a rider this far ahead or behind it, metres. */
+const ATTACK_WINDOW = 7;
+/**
+ * Duels: an aggressive racer picks a rider within DUEL_RANGE on its way, rides up beside them (or
+ * lets them come level) and holds there to fight, for DUEL_MIN_SEC to DUEL_MAX_SEC or until it lands
+ * a blow, either of them goes down, or they get more than DUEL_BREAK apart. Checked every
+ * DUEL_CHECK_TICKS; the chance per check is aggression × DUEL_CHANCE. A finished duel is followed by
+ * a rest of DUEL_REST_MIN_SEC to DUEL_REST_MAX_SEC.
+ */
+const DUEL_RANGE = 30;
+const DUEL_BREAK = 45;
+const DUEL_MIN_SEC = 4;
+const DUEL_MAX_SEC = 8;
+const DUEL_CHECK_TICKS = 30;
+const DUEL_CHANCE = 0.4;
+const DUEL_MIN_AGGRESSION = 0.3;
+const DUEL_REST_MIN_SEC = 5;
+const DUEL_REST_MAX_SEC = 10;
+/** A duel ends when its target slows below this (boxed in, crawling back to its line), m/s… */
+const DUEL_MIN_TARGET_SPEED = 6;
+/** …and a duelling racer waiting for its target never slows below this, m/s. */
+const DUEL_WAIT_SPEED = 8;
+/** The player counts as this much closer when a bot picks whom to duel. */
+const DUEL_PLAYER_PULL = 0.5;
 
 /**
  * What a bot is doing. Racers race; a police bike hunts one racer, then leaves; parked bikes do
@@ -103,6 +127,10 @@ interface BotState {
   decided: boolean[];
   rng: Rng;
   mode: BotMode;
+  /** The rider this racer is fighting now: until which tick, and their health when it began. */
+  duel: { target: number; until: number; health: number } | null;
+  /** No new duel before this tick. */
+  duelAfter: number;
   /** Last decision, for dev overlays and tuning. */
   debug: BotDebug;
 }
@@ -116,6 +144,8 @@ export interface BotDebug {
   blocked: boolean;
   /** Closing in on a rider to swing. */
   attacking: boolean;
+  /** The rider it is duelling, or -1. */
+  duel: number;
 }
 
 export interface BotOptions {
@@ -174,7 +204,9 @@ export class Bots {
         decided: this.lines.forks.map(() => false),
         rng: new Rng(Math.floor(rng.next() * 2 ** 32)),
         mode: options.police ? { kind: 'off' as const } : { kind: 'race' as const },
-        debug: { target: 0, offset: lineOffset, blocked: false, attacking: false },
+        duel: null,
+        duelAfter: 0,
+        debug: { target: 0, offset: lineOffset, blocked: false, attacking: false, duel: -1 },
       };
     });
   }
@@ -240,11 +272,14 @@ export class Bots {
       target = Math.min(target, Math.sqrt(over * over + 2 * decel * Math.max(0, d - 3)));
     }
 
-    // A hunting cop catches up flat out, then holds station beside its target; a leaving one rolls
-    // along at the road edge.
+    // A hunting cop, or a racer in a duel, catches up flat out, then holds station beside its
+    // target (waiting for one that is behind); a leaving cop rolls along at the road edge.
+    if (mode.kind === 'race') this.updateDuel(bot, here.s, snap);
+    else bot.duel = null;
+    const foe = mode.kind === 'hunt' ? mode.target : (bot.duel?.target ?? -1);
     let hunted: { ahead: number; lateral: number } | null = null;
-    if (mode.kind === 'hunt') {
-      const to = mode.target * SNAPSHOT_STRIDE;
+    if (foe >= 0) {
+      const to = foe * SNAPSHOT_STRIDE;
       const t = this.onLine(
         r[to + SNAPSHOT.POS]!,
         r[to + SNAPSHOT.POS + 1]!,
@@ -255,7 +290,10 @@ export class Bots {
       if (hunted.ahead < 6)
         target = Math.min(
           target,
-          Math.max(0, r[to + SNAPSHOT.SPEED]! + clamp(hunted.ahead * 1.5, -4, 3)),
+          Math.max(
+            mode.kind === 'hunt' ? 0 : DUEL_WAIT_SPEED,
+            r[to + SNAPSHOT.SPEED]! + clamp(hunted.ahead * 1.5, -4, 3),
+          ),
         );
     } else if (mode.kind === 'leave') {
       target = Math.min(target, LEAVE_SPEED);
@@ -271,7 +309,7 @@ export class Bots {
       here.lateral,
       speed,
       snap,
-      mode.kind === 'hunt' ? mode.target : -1,
+      foe,
     );
     const choice = this.chooseOffset(bot, speed, here.s, here.lateral, decel, target);
     if (choice.blockedSpeed !== null) target = Math.min(target, choice.blockedSpeed);
@@ -303,6 +341,7 @@ export class Bots {
     bot.debug.offset = bot.offset;
     bot.debug.blocked = choice.blockedSpeed !== null;
     bot.debug.attacking = attack !== null;
+    bot.debug.duel = bot.duel?.target ?? -1;
     const throttle = speed < target - 0.3 ? 1 : speed < target ? 0.4 : 0;
     const brake = speed > target + 1.2 ? clamp((speed - target) / 6, 0.2, 1) : 0;
 
@@ -321,7 +360,8 @@ export class Bots {
           z,
           heading,
           snap,
-          mode.kind === 'hunt' ? mode.target : null,
+          foe >= 0 ? foe : null,
+          mode.kind === 'hunt' ? 0.25 : 0.12 + p.aggression * 0.15,
         ),
       nitro:
         status.nitro.phase === 'ready' &&
@@ -638,7 +678,7 @@ export class Bots {
       const dz = r[o + SNAPSHOT.POS + 2]! - z;
       const ahead = dx * -Math.sin(yaw) + dz * -Math.cos(yaw);
       const side = dx * Math.cos(yaw) - dz * Math.sin(yaw);
-      if (Math.abs(ahead) > 4 || Math.abs(side) > 5 || Math.abs(side) < 0.6) continue;
+      if (Math.abs(ahead) > ATTACK_WINDOW || Math.abs(side) > 5 || Math.abs(side) < 0.6) continue;
       const d = Math.hypot(ahead, side);
       if (d < bestD) {
         bestD = d;
@@ -649,6 +689,69 @@ export class Bots {
     if (best === null) return null;
     const [lo, hi] = this.offsetRange(s);
     return clamp(best, lo, hi);
+  }
+
+  /**
+   * Start, keep or end the bot's duel (see DUEL_RANGE). Deterministic: the draws come from the
+   * bot's own generator.
+   */
+  private updateDuel(bot: BotState, s: number, snap: SimSnapshot): void {
+    const r = snap.riders;
+    const tick = snap.tick;
+    const self = bot.riderId;
+    const race = this.sim.race;
+    const riding = (j: number): boolean => {
+      const o = j * SNAPSHOT_STRIDE;
+      return (
+        r[o + SNAPSHOT.RIDER_STATE]! === 0 &&
+        r[o + SNAPSHOT.PRESENT]! >= 0.5 &&
+        race?.racer(j).finishTick == null
+      );
+    };
+    /** Distance along the bot's line to rider j (positive ahead), or null when not on its way. */
+    const along = (j: number): number | null => {
+      const o = j * SNAPSHOT_STRIDE;
+      const t = this.onLine(r[o + SNAPSHOT.POS]!, r[o + SNAPSHOT.POS + 1]!, r[o + SNAPSHOT.POS + 2]!);
+      const [lo, hi] = this.offsetRange(t.s);
+      if (t.lateral < lo - 2 || t.lateral > hi + 2) return null;
+      return this.line.delta(s, t.s);
+    };
+    const rest = (): void => {
+      bot.duel = null;
+      bot.duelAfter = tick + Math.round(bot.rng.range(DUEL_REST_MIN_SEC, DUEL_REST_MAX_SEC) * SIM_HZ);
+    };
+
+    const duel = bot.duel;
+    if (duel) {
+      const o = duel.target * SNAPSHOT_STRIDE;
+      const landed = r[o + SNAPSHOT.HEALTH]! < duel.health;
+      const slow = Math.abs(r[o + SNAPSHOT.SPEED]!) < DUEL_MIN_TARGET_SPEED;
+      const gap = riding(duel.target) ? along(duel.target) : null;
+      if (landed || slow || gap === null || Math.abs(gap) > DUEL_BREAK || tick >= duel.until) rest();
+      return;
+    }
+    if (tick < bot.duelAfter || (tick + self) % DUEL_CHECK_TICKS !== 0) return;
+    const aggression = bot.personality.aggression;
+    if (aggression < DUEL_MIN_AGGRESSION) return;
+    let pick = -1;
+    let best = Infinity;
+    for (let j = 0; j < this.sim.racerCount; j++) {
+      if (j === self || !riding(j)) continue;
+      if (Math.abs(r[j * SNAPSHOT_STRIDE + SNAPSHOT.SPEED]!) < DUEL_MIN_TARGET_SPEED) continue;
+      const gap = along(j);
+      if (gap === null || Math.abs(gap) > DUEL_RANGE) continue;
+      const score = Math.abs(gap) * (j === this.player ? DUEL_PLAYER_PULL : 1);
+      if (score < best) {
+        best = score;
+        pick = j;
+      }
+    }
+    if (pick < 0 || bot.rng.next() >= aggression * DUEL_CHANCE) return;
+    bot.duel = {
+      target: pick,
+      until: tick + Math.round(bot.rng.range(DUEL_MIN_SEC, DUEL_MAX_SEC) * SIM_HZ),
+      health: r[pick * SNAPSHOT_STRIDE + SNAPSHOT.HEALTH]!,
+    };
   }
 
   /** Where a hunting cop rides: lined up just inside swinging reach on its side of the target. */
@@ -676,8 +779,10 @@ export class Bots {
     z: number,
     heading: number,
     snap: SimSnapshot,
-    /** A cop swings only at the racer it hunts, and eagerly. */
+    /** A cop (or a duelling racer) swings only at the rider it is after, and more eagerly. */
     only: number | null,
+    /** Chance per tick of swinging at `only` once it is in reach. */
+    eager = 0.25,
   ): boolean {
     const r = snap.riders;
     for (let j = 0; j < this.sim.riderCount; j++) {
@@ -691,8 +796,8 @@ export class Bots {
       const side = Math.abs(dx * Math.cos(heading) - dz * Math.sin(heading));
       // In the swing box: alongside and within reach (skill makes the read sharper).
       const slack = 0.4 * (1 - bot.personality.skill);
-      if (Math.abs(ahead) < 0.9 - slack && side > 0.5 && side < 0.3 + reach + 0.2 - slack) {
-        return bot.rng.next() < (only !== null ? 0.25 : 0.03 + bot.personality.aggression * 0.12);
+      if (Math.abs(ahead) < 1.2 - slack && side > 0.5 && side < 0.3 + reach + 0.2 - slack) {
+        return bot.rng.next() < (only !== null ? eager : 0.03 + bot.personality.aggression * 0.12);
       }
     }
     return false;

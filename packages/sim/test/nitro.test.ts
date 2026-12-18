@@ -18,6 +18,22 @@ describe('Nitro', () => {
     expect(n.phase).toBe('ready');
   });
 
+  it('a recharge cuts the cooldown, and a full one readies it', () => {
+    const n = new Nitro(1, 100);
+    n.update(true, true);
+    n.cancel();
+    expect(n.recharge(0.35)).toBe(false);
+    expect(n.fraction).toBeCloseTo(0.35);
+    expect(n.recharge(1)).toBe(true);
+    expect(n.phase).toBe('ready');
+    // Nothing to recharge while ready or boosting.
+    expect(n.recharge(1)).toBe(false);
+    n.update(false, true);
+    n.update(true, true);
+    expect(n.recharge(1)).toBe(false);
+    expect(n.phase).toBe('active');
+  });
+
   it('cannot fire during cooldown', () => {
     const n = new Nitro(1, 30);
     n.update(true, true);
