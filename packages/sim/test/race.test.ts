@@ -413,8 +413,9 @@ describe('races in the sim', () => {
     }
   }, 120_000);
 
-  it('races eight bots round a track with a fork, every seed, using both ways', async () => {
+  it('races eight bots round a track with a fork, every seed, using both ways, and they fight', async () => {
     const ways = new Set<string>();
+    let hits = 0;
     for (const seed of [1, 2, 3, 4, 5]) {
       const { sim, bots } = await race(seed, 8, 2, false, ovalForkTrack);
       const inputs: InputCommand[] = [];
@@ -433,10 +434,13 @@ describe('races in the sim', () => {
         `seed ${seed}`,
       ).toBe(true);
       expect(ofType(events, 'reset').length, `seed ${seed}`).toBeLessThanOrEqual(4);
+      hits += ofType(events, 'hit').length;
       sim.dispose();
       sims.length = 0;
     }
     expect([...ways].sort()).toEqual(['alley', 'route']);
+    // Racers duel: about 20 blows a two-lap race (about 10 without duels).
+    expect(hits).toBeGreaterThanOrEqual(75);
   }, 180_000);
 
   it('gets round with traffic and pedestrians about', async () => {

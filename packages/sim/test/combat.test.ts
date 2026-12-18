@@ -137,6 +137,19 @@ describe('hits', () => {
     expect(sim.riderStatus(0).health).toBe(MAX_HEALTH);
   });
 
+  it("a landed hit takes some of the striker's nitro cooldown off", async () => {
+    const sim = await sideBySide(['bat', 'hand']);
+    const nitro = (sim as unknown as { bikes: Bike[] }).bikes[0]!.nitro;
+    nitro.update(true, true);
+    nitro.cancel();
+    const before = nitro.fraction;
+    expect(ofType(swingOnce(sim), 'hit')).toHaveLength(1);
+    // A third of the cooldown for the hit, on top of the time the swing took.
+    const elapsed = 1 + SIM_HZ * 1.5;
+    const plain = before + elapsed / (PULSE.nitroCooldownSec * SIM_HZ);
+    expect(nitro.fraction).toBeGreaterThan(plain + 0.3);
+  });
+
   it('misses a rider out of reach', async () => {
     const sim = await sideBySide(['hand', 'hand'], 3);
     expect(ofType(swingOnce(sim), 'hit')).toHaveLength(0);

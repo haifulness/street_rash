@@ -11,9 +11,12 @@ export const MAX_HEALTH = 100;
 /** The hit zone starts this far out from the bike's centre line, and is this tall and long. */
 const ZONE_INNER = 0.3;
 const ZONE_HALF_HEIGHT = 0.6;
-const ZONE_HALF_LENGTH = 0.9;
+/** Long enough to catch a rider half a bike ahead or behind, not only one exactly level. */
+const ZONE_HALF_LENGTH = 1.3;
 /** Height of the hit zone's centre above the bike's body origin (the rider's arms). */
 const ZONE_HEIGHT = 0.35;
+/** Share of the nitro cooldown a landed hit takes off; a knockdown readies the boost. */
+const HIT_NITRO_RECHARGE = 0.35;
 
 export type CombatEvent =
   | { type: 'swing'; riderId: number; side: Side; weapon: WeaponId }
@@ -160,6 +163,9 @@ export class Combat {
     attacker.swing.landed = true;
     const victim = this.fighters[target]!;
     victim.health = Math.max(0, victim.health - w.damage);
+    // Fighting pays in the race too: a hit takes a share off the striker's nitro cooldown, a
+    // knockdown readies it.
+    bike.nitro.recharge(victim.health <= 0 ? 1 : HIT_NITRO_RECHARGE);
     const tp = this.bikes[target]!.body.translation();
     events.push({
       type: 'hit',

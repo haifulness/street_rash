@@ -63,6 +63,20 @@ export class Nitro {
     return 'ready';
   }
 
+  /**
+   * Cut the cooldown by `fraction` of its full length (1: ready now), e.g. as a reward for a hit.
+   * No effect while ready or boosting.
+   * @returns true when this made the boost ready
+   */
+  recharge(fraction: number): boolean {
+    if (this.phase !== 'cooldown') return false;
+    this.ticksLeft -= Math.round(fraction * this.cooldownTicks);
+    if (this.ticksLeft > 0) return false;
+    this.phase = 'ready';
+    this.ticksLeft = 0;
+    return true;
+  }
+
   /** Stop an active boost early (e.g. on crash) and start the cooldown. */
   cancel(): boolean {
     if (this.phase !== 'active') return false;
