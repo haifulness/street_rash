@@ -1,0 +1,77 @@
+.results {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font:
+    500 15px/1.4 system-ui,
+    sans-serif;
+}
+.results[hidden] {
+  display: none;
+}
+.results-card {
+  min-width: 520px;
+  padding: 24px 28px;
+  border-radius: 12px;
+  background: rgba(17, 17, 17, 0.92);
+}
+.results h1 {
+  margin: 0 0 16px;
+  font-size: 26px;
+}
+.results table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.results th,
+.results td {
+  padding: 4px 8px;
+  text-align: left;
+}
+.results th {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+.results tr.me td {
+  color: #ff8a4c;
+  font-weight: 700;
+}
+.results-pay {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 16px;
+  margin: 18px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.results-pay dd {
+  margin: 0;
+  text-align: right;
+}
+.results-pay dt:last-of-type,
+.results-pay dd:last-of-type {
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  font-weight: 700;
+}
+.results-note {
+  margin: 12px 0 16px;
+  font-size: 12px;
+  opacity: 0.6;
+}
+.results button {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 6px;
+  background: #ff5a1f;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}

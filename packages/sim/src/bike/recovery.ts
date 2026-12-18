@@ -37,6 +37,9 @@ const MOUNTING = sec(0.6);
 const THROW_CARRY = 0.75;
 const THROW_UP = 2.5;
 const THROW_SIDE = 1.5;
+/** A rider on foot hit by a bike: share of the bike's velocity they take, and the upward kick. */
+const KNOCK_CARRY = 0.35;
+const KNOCK_UP = 1.5;
 const GRAVITY = 9.81;
 /** Deceleration of a tumbling, sliding body on the road, m/s². */
 const SLIDE_DECEL = 7;
@@ -113,6 +116,18 @@ export class Recovery {
     );
     this.yaw = yaw;
     this.grounded = false;
+  }
+
+  /**
+   * A bike ran into the rider on foot: down they go again, pushed along at `velocity`. Only while
+   * getting up or walking; lying down, lifting or mounting riders are left alone.
+   */
+  knock(velocity: V3): boolean {
+    if (this.state !== RIDER_STATE.GETTING_UP && this.state !== RIDER_STATE.WALKING) return false;
+    this.enter(RIDER_STATE.THROWN);
+    Object.assign(this.velocity, v3(velocity.x * KNOCK_CARRY, KNOCK_UP, velocity.z * KNOCK_CARRY));
+    this.grounded = false;
+    return true;
   }
 
   /**
@@ -233,7 +248,7 @@ export class Recovery {
     if (horizontal > 1e-6) {
       const dir = { x: v.x / Math.hypot(v.x, v.z), y: 0, z: v.z / Math.hypot(v.x, v.z) };
       const from = v3(p.x, p.y + WALL_CHECK_HEIGHT, p.z);
-      const hit = world.castRay(new RAPIER.Ray(from, dir), horizontal + 0.3, true, undefined, undefined, undefined, bikeBody);
+      const hit = world.castRay(new RAPIER.Ray(from, dir), horizontal + 0.3, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, bikeBody);
       if (hit) {
         v.x = 0;
         v.z = 0;
@@ -258,7 +273,7 @@ export class Recovery {
 /** Height of the ground under `p` (searching from 1.5 m above it), ignoring the rider's own bike. */
 function groundHeight(world: RAPIER.World, p: V3, bikeBody: RAPIER.RigidBody): number | null {
   const from = v3(p.x, p.y + 1.5, p.z);
-  const hit = world.castRay(new RAPIER.Ray(from, v3(0, -1, 0)), 6, true, undefined, undefined, undefined, bikeBody);
+  const hit = world.castRay(new RAPIER.Ray(from, v3(0, -1, 0)), 6, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, bikeBody);
   return hit ? from.y - hit.timeOfImpact : null;
 }
 

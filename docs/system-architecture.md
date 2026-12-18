@@ -125,16 +125,18 @@ Arcade-feel, not a simulator. One **dynamic rigid body** per bike (capsule/box c
 
 All weapons share one shape class (a held, one-handed club-like object) so a single swing animation and hitbox fit all of them.
 
-| Weapon | Reach | Damage | Swing time | Cooldown | Durability |
+| Weapon | Reach | Damage | Hits to knock off | Swing time | Cooldown |
 |---|---|---|---|---|---|
-| Bare hand | 1.0 m | 12 | 0.35 s | 0.3 s | ∞ |
-| Glass bottle | 1.25 m | 22 | 0.4 s | 0.4 s | breaks after 3 hits → bare hand |
-| Bat | 1.7 m | 34 | 0.59 s | 0.75 s | ∞ |
+| Bare hand | 1.0 m | 20 | 5 | 0.35 s | 0.3 s |
+| Glass bottle | 1.25 m | 25 | 4 | 0.4 s | 0.4 s |
+| Bat | 1.7 m | 34 | 3 | 0.59 s | 0.75 s |
 | (later) pipe, rolled newspaper, baguette, etc. | data-driven | | | | |
+
+Weapons never wear out or break.
 
 Weapon definitions live in `packages/shared/src/catalog/weapons.ts` (values above are the current tuning; swing time is wind-up + active + follow-through); adding a weapon is data + a Blender model.
 
-**Getting a weapon (loadout + steal).** Each rider starts with a weapon chosen before the race: the player's comes from the garage (for now the `?weapon=` URL parameter, default bottle), and bots get one picked from the race seed until the garage gives them loadouts. When a weapon hit knocks a rider down, the attacker takes the victim's weapon if it ranks higher (bare hand < bottle < bat) and the victim gets the attacker's in exchange. A bottle that breaks leaves its holder bare-handed. There are no pickups on the track.
+**Getting a weapon (loadout + steal).** Each rider starts with a weapon chosen before the race: the player's comes from the garage (for now the `?weapon=` URL parameter, default bottle), and bots get one picked from the race seed until the garage gives them loadouts. When a weapon hit knocks a rider down, the attacker takes the victim's weapon if it ranks higher (bare hand < bottle < bat) and the victim gets the attacker's in exchange. There are no pickups on the track.
 
 ### 6.2 Swing side rule
 
@@ -146,17 +148,23 @@ On **Space**, if the weapon is off cooldown:
 4. A swing starts on the press of Space (holding it does not repeat). The client latches a tap until the next sim tick reads it, so a quick tap is never lost.
 5. During the swing's active ticks the sim tests a box on that side (from 0.3 m out to 0.3 m + reach, 1.8 m long, at arm height) with a Rapier shape intersection. Only bike colliders count, so ambient agents and the static world are never hit. The nearest rider in the box takes damage and a sideways shove (added over 6 ticks after tyre grip, so the bike swerves and recovers). One swing hits at most one rider.
 
-As built: `packages/sim/src/combat/{target-side,swing,combat}.ts`. The snapshot carries `SNAPSHOT.WEAPON`, `SWING_PHASE`, `SWING_SIDE`, `SWING_PROGRESS` and `HEALTH`; events are `swing`, `hit`, `weaponBroke` and `weaponSwap`. The client plays `swing_L`/`swing_R` as additive clips over the seated pose, keyed to the sim's swing progress, holds the weapon model in the striking hand, and shows sparks, glass shards and camera shake (`apps/client/src/render/hit-fx.ts`).
+As built: `packages/sim/src/combat/{target-side,swing,combat}.ts`. The snapshot carries `SNAPSHOT.WEAPON`, `SWING_PHASE`, `SWING_SIDE`, `SWING_PROGRESS` and `HEALTH`; events are `swing`, `hit` and `weaponSwap`. The client plays `swing_L`/`swing_R` as additive clips over the seated pose, keyed to the sim's swing progress, holds the weapon model in the striking hand, and shows sparks and camera shake (`apps/client/src/render/hit-fx.ts`).
 
 ### 6.3 Health & knockdown
 
-- Rider `health` 0–100. Weapon hits take the weapon's damage; crashes cost 20 (impact), 15 (ambient agent) or 5 (tipping over).
-- **Knockdown** (from crash or health ≤ 0) never ends the race. The rider and the bike come apart: the bike tumbles under physics; the rider (a separate human model) is thrown clear, slides to a stop, lies still for a moment, gets up, walks to wherever the bike came to rest, stands it up facing the race direction and climbs back on, about 4–6 s in all. Everyone else keeps racing meanwhile. Only a bike that has left the course (more than 30 m from the last good riding spot, or fallen through the world) is brought back to that spot. As built: `packages/sim/src/bike/recovery.ts` (deterministic; the rider's state, progress, position and heading are in the snapshot as `SNAPSHOT.RIDER_*`) and `apps/client/src/render/rider-view.ts`. A weapon hit that takes the last health knocks the rider down the same way (crash cause `hit`). Riders get back on with at least 60 health.
+- Rider `health` 0–100. Only weapon hits take health, so a rider goes down after 3–5 hits (§6.1). Crashes cost none.
+- **What knocks a rider off.** Small and big things are treated differently:
+  - **Weapon hits** that take the last health.
+  - **Big things hit fast.** Walls, poles, trees, stalls, parked scooters, cars, scooters, trucks, cows and other riding bikes all count. The rider falls only when the bike loses more than `crashSpeedLoss` in one step: 9–13 m/s (about 32–47 km/h), tougher bikes higher. Slower, the bike just stops.
+  - **Tipping right over**, which is rare.
+  - **Small things never throw the rider.** Pedestrians, joggers, dogs, street tables and riders on foot (getting up or walking back to their bike) go down instead. The bike rides through, keeps 80% of its speed and hops up a little (0.12 × speed, at most 2.5 m/s).
+  - **How it's built.** Small agents and tables are sensors, which wheel and walking queries ignore. Tables are `knockable` boxes in `track.json` (`packages/sim/src/props.ts`); a knocked one lies on its side in the client for the rest of the race. Events: `propKnocked`, `riderTrampled`.
+- **Knockdown** (from crash or health ≤ 0) never ends the race. The rider and the bike come apart: the bike tumbles under physics; the rider (a separate human model) is thrown clear, slides to a stop, lies still for a moment, gets up, walks to wherever the bike came to rest, stands it up facing the race direction and climbs back on, about 4–6 s in all. Everyone else keeps racing meanwhile. Only a bike that has left the course (more than 30 m from the last good riding spot, or fallen through the world) is brought back to that spot. As built: `packages/sim/src/bike/recovery.ts` (deterministic; the rider's state, progress, position and heading are in the snapshot as `SNAPSHOT.RIDER_*`) and `apps/client/src/render/rider-view.ts`. A weapon hit that takes the last health knocks the rider down the same way (crash cause `hit`). Riders get back on with full health.
 - Weapons change hands on a knockdown only as §6.1 says; nothing is dropped on the road.
 
 ### 6.4 Ambient creatures and people
 
-Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (step back, jump aside, cows stay stubborn), and riding into them crashes **the rider**. No reward for hitting them. Weapon shape casts ignore them.
+Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (step back, jump aside, cows stay stubborn). Riding into people or dogs knocks *them* over and costs some speed; riding into a cow is a big-thing hit (§6.3). No reward for hitting them. Weapon shape casts ignore them.
 
 ## 7. Bots (AI)
 
@@ -166,11 +174,38 @@ Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (
 - **Combat brain:** swing when an opponent is within reach on one side; per-bot aggression and accuracy.
 - **Personality per bot:** skill (0–1), aggression, nitro habit. Mild rubber-banding (difficulty setting).
 
+**As built (`packages/sim/src/ai/`):** `Bots` reads the snapshot each tick and fills one `InputCommand` per bot before `sim.step`, exactly where the player's keyboard input goes. Bots get no special physics.
+- **Line and speed.** Pure pursuit on the racing line at the bot's offset, looking 6 m + 0.5 s ahead. In bends the look-ahead shortens (down to 5 m) until the straight path to the aim point stays on the road, so bots don't cut across the inside kerb. Target speed comes from the curvature ahead, using at most 45–75% of the bike's grip by skill, less when far off the line. Bots slow for speed bumps.
+- **Avoidance.** Traffic, walkers, animals and riders within 2.2 s ahead are obstacles. Each candidate offset across the road (kerb margin 0.9 m, from `track.json` `roadHalfWidth`) is scored:
+  - the swerve, reachable at the bike's lateral rate;
+  - the speed it allows behind whatever is in that lane;
+  - a cost for the oncoming lane;
+  - a large penalty for a head-on.
+  A vehicle alongside rules out cutting across it. A boxed-in bot creeps at 1.5 m/s rather than stopping dead.
+- **Combat.** A bot swings when a rider is within reach on one side. Bots with aggression ≥ 0.45 close to just inside reach, but only on straights and only when nothing is in the way. Nitro fires on straights by nitro habit.
+- **Personalities.** Seven named riders (`personalities.ts`). Difficulty scales skill and aggression. Rubber-banding moves skill by at most 3–8% with the gap to the player.
+
+### 7.1 Race flow
+
+**As built (`packages/sim/src/race/race.ts`):** `Sim` runs a `Race` whenever it has a track (`race: false` just rides the track).
+- **Grid.** A 3 s countdown holds every rider with neutral input.
+- **Laps.** Laps come from crossing the track's checkpoints in order, so a short cut doesn't count. The first crossing of gate 0 starts lap 1; each later one completes a lap.
+- **Positions.** Riders are ranked by finish time, then by course progress, then by id. Progress is the distance from the start line to the last gate crossed plus the distance since that gate, capped at the next gate.
+- **Finish.** Once the first rider finishes, the others have 120 s to finish, then the race is over.
+- **Results.** Position, time, best lap, laps, clean laps (no fall), knockdowns given and falls.
+- **Resets.** A rider is put back on the road a little behind, facing the course, in a spot clear of other riders:
+  - when stuck, gaining under 4 m in 6 s;
+  - when riding the wrong way faster than 2 m/s for 4 s; the HUD warns after 1.5 s.
+  A rider who rode past a gate without crossing it goes back to just before that gate. Fallen riders are left to their crash recovery.
+- **Events.** `raceStart`, `lap`, `finish`, `raceOver` and `reset` go out on the sim event stream.
+
+The client shows position, lap, clock, the countdown, a wrong-way notice and a results table with the payout preview (`racePayout` in `packages/shared`). After the player finishes, a stand-in bot rides for them. In dev, `?autopilot` lets a bot ride for the player all race, and `?laps=N` changes the lap count.
+
 ## 8. Ambient World ("living street")
 
 - **Traffic:** cars, scooters, tuk-tuks, trucks on lane splines (both directions), kinematic; pooled.
 - **Pedestrians / joggers:** sidewalk splines; occasional scripted crossings at crossing zones.
-- **Dogs:** idle near shops, sometimes chase passing bikes for a few metres.
+- **Dogs:** idle near shops, sometimes chase passing bikes for a few metres, running beside the bike rather than into its path.
 - **Cows (on some tracks):** stand or amble across road segments; heavy, immovable for bikes.
 - **Speed bumps:** fixed colliders authored in Blender.
 - **Simulation LOD:** full behaviour within ~150 m of the player; frozen/hidden beyond; pooled instances to keep GC and draw calls low.
@@ -183,9 +218,9 @@ Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (
 
 Agents more than 150 m from every rider are frozen and their colliders disabled.
 
-After the step, a new contact between a rider and an agent emits `agentHit`. Above 3 m/s relative speed it also knocks the rider off (`crash` with cause `agent`). Hit people and dogs fall down for a few seconds; vehicles and cows stop. The snapshot carries every agent's position, heading, speed, state and active flag (`SimSnapshot.agents`). The client draws the nearest active agents of each kind from a fixed pool of models (`apps/client/src/render/agent-view.ts`).
+After the step, a new contact between a rider and an agent emits `agentHit`. People and dogs are sensors: they fall down for a few seconds and the bike rides on (§6.3). Vehicles and cows are solid: above the bike's `crashSpeedLoss` the rider is knocked off (`crash` with cause `agent`, or `impact` when the physics step already stopped the bike that hard); slower, the bike stops. Hit vehicles and cows stop. The snapshot carries every agent's position, heading, speed, state and active flag (`SimSnapshot.agents`). The client draws the nearest active agents of each kind from a fixed pool of models (`apps/client/src/render/agent-view.ts`).
 
-With 184 agents on Old Quarter Run, a sim tick costs ≈ 0.2 ms for one rider and ≈ 0.4 ms for eight (Apple M-series, Node).
+With 184 agents on Old Quarter Run, a sim tick costs ≈ 0.2 ms for one rider and ≈ 0.4 ms for eight (Apple M-series, Node). Old Quarter now runs 149: cars and scooters were halved (11 and 24) so a 3-lap race stays near 9 minutes.
 
 ## 9. Asset Pipeline (Blender)
 
@@ -257,6 +292,8 @@ Final stats = `base[bike] + Σ component[level]`, computed in `packages/shared` 
 ### 10.2 Earning
 
 Cash from finish position + knockdowns + clean-lap bonus. Upgrade prices rise per level. Bikes unlock by purchase.
+
+**As built (`packages/shared/src/catalog/economy.ts`):** places 1–8 pay $1200, 800, 600, 450, 350, 250, 150, 100 to finishers. Each knockdown pays $50, and each lap without a fall pays $100. `racePayout` computes this for the results screen; the API will compute the same from the same function.
 
 ### 10.3 Trust model (single-player)
 

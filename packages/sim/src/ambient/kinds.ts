@@ -55,3 +55,5 @@ export const KIND: Record<AgentKind, KindSpec> = {
 
 export const isTraffic = (k: AgentKind) => k === 'car' || k === 'scooter' || k === 'truck';
 export const isWalker = (k: AgentKind) => k === 'pedestrian' || k === 'jogger';
+/** Agents a bike knocks over and rides through; the rest are solid and stop or throw the rider. */
+export const isSmall = (k: AgentKind) => isWalker(k) || k === 'dog';

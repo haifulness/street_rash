@@ -35,6 +35,8 @@ Context: [architecture §6](../../docs/system-architecture.md)
 - Tests: 5 side cases, press-not-hold, cooldown, hit + shove, miss out of reach, bottle breaks after 3, knockdown + swap, no swap for a worse weapon, no hits on a downed rider, crash health and remount health, swings never hit ambient agents; a quick Space tap is latched by the keyboard.
 - Browser: a bat swing beside a rider plays the right-hand swing, lands for 34 and shows the hit flash.
 
+- **Changed later (2026-12-18, user decision):** weapons no longer break, crashes no longer cost health, riders get back on at full health, and a knockdown takes 3–5 hits. See the phase-06 outcome.
+
 ## Remaining
 - Input-to-windup ≤ 50 ms is met by design (the swing starts on the next tick, ≤ 17 ms, and the clip follows the snapshot), not measured on a live frame timer.
 - Damage, reach and timings need a feel pass once bots ride and swing (phase 06).

@@ -43,7 +43,7 @@ Built; two checks remain (below).
   - `mapFromTrack` builds the collision: surface trimeshes with friction per surface, boxes, bump cylinders, spawn grid.
   - `Ambient` runs 184 agents: traffic with gap keeping, walkers with crossings and flinching, dogs that chase, cows kept in their zones. 150 m activation radius; crash on contact.
   - The rider/bike split with a get-up-and-remount recovery replaces the respawn (architecture §6.3).
-- **Client:** chunk streaming with lod0/lod1 and proxies; instanced tinted props; pooled agent views; the rider as a separate human model. Dev URL options: `?map=proving`, `?autopilot`, `?reference` (the Cycles reference camera), `?seed=`.
+- **Client:** chunk streaming with lod0/lod1 and proxies; instanced tinted props; pooled agent views; the rider as a separate human model. Dev URL options: `?map=proving`, `?autopilot` (a bot rides for the player since bots were added), `?reference` (the Cycles reference camera), `?seed=`, `?laps=`.
 - **Measured:**
   - 118–120 fps on WebGPU (Apple M-series) at the start of the track, with 10 of 14 chunks loaded.
   - A sim tick costs ≈ 0.2 ms with one rider and 184 agents.

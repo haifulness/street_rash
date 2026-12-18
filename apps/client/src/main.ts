@@ -9,9 +9,8 @@ import {
   RIDERS_PER_RACE,
   type InputCommand,
 } from '@street-rash/shared';
-import { FixedStepLoop, Sim } from '@street-rash/sim';
+import { Bots, FixedStepLoop, RACE_PHASE, Sim } from '@street-rash/sim';
 import { Vector3 } from 'three';
-import { Autopilot } from './dev/autopilot';
 import { createTuningPanel } from './dev/tuning-panel';
 import { Keyboard } from './input/keyboard';
 import { AgentView } from './render/agent-view';
@@ -23,12 +22,14 @@ import { createView } from './render/scene';
 import { setupTrackLighting } from './render/track-lighting';
 import { TrackView } from './render/track-view';
 import { Hud } from './ui/hud';
+import { ordinal, RaceHud } from './ui/race-hud';
+import { ResultsScreen } from './ui/results';
 import { HitFx } from './render/hit-fx';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 
 const PLAYER = 0;
 const DEFAULT_PLAYER_BIKE = 'pulse-200';
-/** Parked opponents until bots can ride: one of each of these, in grid order. */
+/** The opponents' bikes, in grid order. */
 const OPPONENT_BIKES = [
   'sparrow-110',
   'piazza-150',
@@ -81,7 +82,7 @@ async function main(): Promise<void> {
     seed,
     bikes: bikeIds.map((id) => computeStats(id)),
     weapons,
-    ...(track ? { track: track.track } : {}),
+    ...(track ? { track: raceTrack(track.track, params) } : {}),
   });
   let render = () => view.renderer.render(view.scene, view.camera);
   if (track) {
@@ -103,10 +104,21 @@ async function main(): Promise<void> {
   if (import.meta.env.DEV) Object.assign(window, { game: { view, sim, track, agents } });
   const reference =
     import.meta.env.DEV && params.has('reference') ? track?.track.render.reference : undefined;
-  const autopilot =
-    import.meta.env.DEV && track && params.has('autopilot')
-      ? new Autopilot(track.track)
-      : undefined;
+  // Bots ride every opponent. A stand-in bot rides for the player with `?autopilot` (dev, for
+  // watching a whole race) and after the player finishes.
+  const riders = Array.from({ length: sim.riderCount }, (_, i) => i);
+  const opponents = track
+    ? new Bots(sim, track.track, {
+        riders: riders.filter((i) => i !== PLAYER),
+        player: PLAYER,
+        seed,
+      })
+    : undefined;
+  const standIn = track
+    ? new Bots(sim, track.track, { riders: [PLAYER], player: PLAYER, seed: seed ^ 0x9e37 })
+    : undefined;
+  const autopilot = import.meta.env.DEV && params.has('autopilot');
+  if (import.meta.env.DEV) Object.assign(window, { bots: { opponents, standIn } });
   const rider = await assets.tryLoad('riders/rider.glb');
   const weaponModels = new Map<string, GLTF>();
   await Promise.all(
@@ -134,12 +146,19 @@ async function main(): Promise<void> {
   const loop = new FixedStepLoop();
   const chase = new ChaseCamera(view.camera);
   const hud = new Hud(hudRoot);
+  const raceHud = sim.race ? new RaceHud(hudRoot) : undefined;
+  const results = new ResultsScreen(document.body, () => {
+    // A fresh race on a new seed, keeping the other options.
+    params.delete('seed');
+    location.search = params.toString();
+  });
+  const riderName = (id: number): string =>
+    id === PLAYER ? 'You' : (opponents?.personality(id)?.name ?? `Rider ${id + 1}`);
   const fx = new HitFx();
   view.scene.add(fx.root);
   const fxAt = new Vector3();
   if (import.meta.env.DEV) createTuningPanel(sim, PLAYER, playerModel.id);
 
-  // Opponents have no driver yet and stay parked.
   const inputs: InputCommand[] = Array.from({ length: sim.riderCount }, () => NEUTRAL_INPUT);
   let prev = sim.snapshot();
   let curr = sim.snapshot();
@@ -160,24 +179,31 @@ async function main(): Promise<void> {
     let alpha = 1;
     if (!paused) {
       alpha = loop.advance(frameSeconds, () => {
-        inputs[PLAYER] = autopilot ? autopilot.drive(curr, PLAYER) : keyboard.sample();
+        opponents?.drive(inputs);
+        const done = sim.race?.racer(PLAYER).finishTick != null;
+        if (standIn && (autopilot || done)) standIn.drive(inputs);
+        else inputs[PLAYER] = keyboard.sample();
         sim.step(inputs);
         [prev, curr] = [curr, sim.snapshot(prev)];
       });
     }
     for (const e of sim.drainEvents()) {
       if (e.type === 'remount' && e.riderId === PLAYER) chase.snap();
+      if (e.type === 'propKnocked') track?.knock(e.x, e.z);
+      if (e.type === 'riderTrampled' && e.riderId === PLAYER) hud.flash('RAN THEM DOWN');
+      if (e.type === 'reset' && e.riderId === PLAYER) {
+        chase.snap();
+        hud.flash(e.reason === 'wrongWay' ? 'TURNED ROUND' : 'PUT BACK ON THE ROAD');
+      }
+      if (e.type === 'lap' && e.riderId === PLAYER && sim.race && e.lap < sim.race.laps)
+        hud.flash(e.lap + 1 === sim.race.laps ? 'FINAL LAP' : `LAP ${e.lap + 1}`);
+      if (e.type === 'finish' && e.riderId === PLAYER) hud.flash(`FINISHED ${ordinal(e.position)}`);
       if (e.type === 'hit') {
         fx.hit(fxAt.set(...e.position), e.damage);
         if (e.targetId === PLAYER) fx.shake(0.04 + e.damage * 0.002);
         else if (e.riderId === PLAYER) fx.shake(0.02);
         if (e.riderId === PLAYER || e.targetId === PLAYER)
           hud.flash(e.riderId === PLAYER ? `HIT −${e.damage}` : `OUCH −${e.damage}`);
-      }
-      if (e.type === 'weaponBroke') {
-        const p = bikes[e.riderId]!.root.position;
-        fx.bottleBreak(fxAt.set(p.x, p.y + 1.1, p.z));
-        if (e.riderId === PLAYER) hud.flash('BOTTLE BROKE');
       }
       if (e.type === 'weaponSwap' && e.riderId === PLAYER)
         hud.flash(`TOOK THE ${getWeapon(e.weapon).name.toUpperCase()}`);
@@ -215,6 +241,10 @@ async function main(): Promise<void> {
     agents.update(curr, view.camera.position.x, view.camera.position.z, paused ? 0 : frameSeconds);
     fx.update(paused ? 0 : frameSeconds, view.camera);
     hud.update(status);
+    if (sim.race) {
+      raceHud?.update(sim.race, PLAYER, sim.riderCount);
+      if (sim.race.phase === RACE_PHASE.OVER) results.show(sim.race.results(), PLAYER, riderName);
+    }
 
     render();
 
@@ -233,6 +263,12 @@ async function main(): Promise<void> {
       ].join('\n');
     }
   });
+}
+
+/** The track as raced: dev builds take `?laps=N` for a shorter or longer race. */
+function raceTrack(track: TrackView['track'], params: URLSearchParams): TrackView['track'] {
+  const laps = Number(params.get('laps'));
+  return import.meta.env.DEV && Number.isInteger(laps) && laps > 0 ? { ...track, laps } : track;
 }
 
 main().catch((err: unknown) => {

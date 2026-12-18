@@ -117,3 +117,41 @@
     opacity: 0;
   }
 }
+.race-panel {
+  position: fixed;
+  top: 16px;
+  right: 24px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.race-position span {
+  font-size: 48px;
+  font-weight: 800;
+}
+.race-position small {
+  margin-left: 4px;
+  font-size: 20px;
+  opacity: 0.8;
+}
+.race-lap {
+  font-size: 18px;
+  letter-spacing: 0.06em;
+}
+.race-clock {
+  margin-top: 2px;
+  font-size: 16px;
+  opacity: 0.85;
+}
+.race-countdown {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 22%;
+  text-align: center;
+  font-size: 120px;
+  font-weight: 900;
+  color: #fde68a;
+}
+.race-countdown[data-go='true'] {
+  color: #4ade80;
+}

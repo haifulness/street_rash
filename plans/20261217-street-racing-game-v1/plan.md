@@ -16,7 +16,7 @@ A playable browser game: you plus 7 bots race on one street track (Vietnamese to
 | 03 | [Realistic look-dev, references, Blender pipeline](phase-03-art-reference-blender-pipeline.md) — bike references done ([bike-design.md](../../docs/bike-design.md)) | — (parallel with 01–02) | 5 wk | ◐ pipeline, look-dev and first asset set done 2026-12-17; 9 bikes remain |
 | 04 | [Track 1 + living street](phase-04-track-and-ambient-world.md) | 02, 03 | 5 wk | ◐ built 2026-12-17; browser look-match and a 60 fps lap check remain |
 | 05 | [Combat: weapons, swing side, knockdown](phase-05-combat.md) | 02 | 1.5 wk | ✅ 2026-12-17; feel tuning with bots in phase 06 |
-| 06 | [Bots + race flow (8 riders)](phase-06-bots-and-race-flow.md) | 04, 05 | 2 wk | ☐ |
+| 06 | [Bots + race flow (8 riders)](phase-06-bots-and-race-flow.md) | 04, 05 | 2 wk | ◐ built 2026-12-17; traffic halved 2026-12-18; bots still fall ≈ 4 times a lap and lose time behind traffic |
 | 07 | [Backend: accounts, economy, garage](phase-07-backend-economy-garage.md) | 01 (API), 06 (results) | 2 wk | ☐ |
 | 08 | [UI, HUD, audio, performance, release](phase-08-ui-audio-polish-release.md) | 06, 07 | 2 wk | ☐ |
 | 09 | [More global tracks](phase-09-more-tracks.md) | 08 | 4–5 wk / track | ☐ |

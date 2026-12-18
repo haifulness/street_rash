@@ -52,13 +52,16 @@ export class Hud {
     this.nitroFill.dataset.phase = phase;
     this.nitroLabel.textContent =
       phase === 'ready' ? 'NITRO · ENTER' : phase === 'active' ? 'BOOST' : 'RECHARGING';
-    this.notice.textContent = status.crashed ? 'GET BACK ON' : '';
+    this.notice.textContent = status.crashed
+      ? 'GET BACK ON'
+      : status.race?.wrongWay
+        ? 'WRONG WAY'
+        : '';
     const health = Math.round((status.health / MAX_HEALTH) * 100);
     this.healthFill.style.width = `${health}%`;
     this.healthFill.dataset.low = String(health <= 30);
     const w = getWeapon(status.weapon);
-    const uses = Number.isFinite(status.durability) ? ` ×${status.durability}` : '';
-    this.weapon.textContent = `${w.name.toUpperCase()}${uses} · SPACE`;
+    this.weapon.textContent = `${w.name.toUpperCase()} · SPACE`;
     this.weapon.dataset.ready = String(status.swingReady);
     if (performance.now() > this.flashUntil) this.flashEl.classList.remove('show');
   }

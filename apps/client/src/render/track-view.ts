@@ -25,6 +25,10 @@ const LOAD_DISTANCE = 320;
 const UNLOAD_DISTANCE = 460;
 /** Full-detail chunk meshes within this distance, the decimated ones beyond. */
 const LOD0_DISTANCE = 140;
+/** A knocked prop is matched to the nearest drawn prop within this distance, metres. */
+const KNOCK_MATCH = 0.6;
+/** Lift that keeps a table tipped on its side resting on the ground (half its width), metres. */
+const TIPPED_LIFT = 0.32;
 /** Instanced props of a chunk are drawn within this distance of it. */
 const PROP_DISTANCE = 220;
 
@@ -57,6 +61,8 @@ export class TrackView {
   private readonly propsByChunk: TrackProp[][];
   private readonly propModels = new Map<string, GLTF>();
   private readonly scratch = new Vector3();
+  /** Props a bike knocked over: drawn on their side. */
+  private readonly knocked = new Set<TrackProp>();
 
   private constructor(
     readonly track: TrackMeta,
@@ -235,6 +241,36 @@ export class TrackView {
     return mat;
   }
 
+  /**
+   * A bike knocked over the prop standing at (x, z): from now on it lies on its side. The sim only
+   * knocks small furniture, so the nearest prop within reach is the one.
+   */
+  knock(x: number, z: number): void {
+    let found: { prop: TrackProp; chunk: number } | undefined;
+    let bestD = KNOCK_MATCH ** 2;
+    this.propsByChunk.forEach((list, chunk) => {
+      for (const prop of list) {
+        const d = (prop.position[0] - x) ** 2 + (prop.position[2] - z) ** 2;
+        if (d < bestD && !this.knocked.has(prop)) {
+          bestD = d;
+          found = { prop, chunk };
+        }
+      }
+    });
+    if (!found) return;
+    this.knocked.add(found.prop);
+    const c = this.chunks[found.chunk]!;
+    if (!c.group || !c.props) return;
+    const visible = c.props.visible;
+    c.group.remove(c.props);
+    c.props.traverse((n) => {
+      if (n instanceof InstancedMesh) n.dispose();
+    });
+    c.props = this.buildProps(c.index);
+    c.props.visible = visible;
+    c.group.add(c.props);
+  }
+
   /** One InstancedMesh per prop model part for the props of chunk `index`, with per-instance paint. */
   private buildProps(index: number): Group {
     const group = new Group();
@@ -248,6 +284,8 @@ export class TrackView {
     const q = new Quaternion();
     const one = new Vector3(1, 1, 1);
     const up = new Vector3(0, 1, 0);
+    const side = new Vector3(1, 0, 0);
+    const tip = new Quaternion();
     const color = new Color();
     for (const [model, list] of byModel) {
       const gltf = this.propModels.get(model);
@@ -259,9 +297,13 @@ export class TrackView {
         mesh.name = `${model}:${n.name}`;
         const tinted = parts.some((m: Material) => TINTED.test(m.name));
         list.forEach((p, i) => {
+          const down = this.knocked.has(p);
+          q.setFromAxisAngle(up, p.yaw);
+          // Knocked over: tipped onto its side about its own across axis, resting on the ground.
+          if (down) q.multiply(tip.setFromAxisAngle(side, Math.PI / 2));
           place.compose(
-            this.scratch.set(...p.position),
-            q.setFromAxisAngle(up, p.yaw),
+            this.scratch.set(p.position[0], p.position[1] + (down ? TIPPED_LIFT : 0), p.position[2]),
+            q,
             one,
           );
           mesh.setMatrixAt(i, place.multiply(n.matrixWorld));

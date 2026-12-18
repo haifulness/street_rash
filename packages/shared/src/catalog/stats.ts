@@ -40,7 +40,10 @@ export interface BikeStats {
   nitroDurationSec: number;
   nitroCooldownSec: number;
   maxHealth: number;
-  /** Horizontal speed (m/s) lost in one impact that knocks the rider off. */
+  /**
+   * Speed (m/s) into something big (a wall, a car, a cow) that knocks the rider off. Slower impacts
+   * just stop the bike.
+   */
   crashSpeedLoss: number;
 }
 
@@ -91,7 +94,7 @@ function statsFromRatings(
     nitroDurationSec: 2.5,
     nitroCooldownSec: 8 * (1 - NITRO_COOLDOWN_CUT_PER_LEVEL * levels.nitro),
     maxHealth: fromRating(ratings.durability, 60, 150),
-    crashSpeedLoss: fromRating(ratings.durability, 7, 14),
+    crashSpeedLoss: fromRating(ratings.durability, 9, 13),
   };
 }
 

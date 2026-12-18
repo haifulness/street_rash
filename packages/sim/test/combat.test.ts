@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Bike } from '../src/bike/controller';
 import {
   MAX_HEALTH,
-  REMOUNT_HEALTH,
   Sim,
   SNAPSHOT,
   SNAPSHOT_STRIDE,
@@ -143,29 +142,28 @@ describe('hits', () => {
     expect(ofType(swingOnce(sim), 'hit')).toHaveLength(0);
   });
 
-  it('breaks a bottle after three hits, leaving a bare hand', async () => {
+  it('never wears a weapon out', async () => {
     const sim = await sideBySide(['bottle', 'hand']);
     const events: SimEvent[] = [];
-    for (let i = 0; i < 3; i++) events.push(...swingOnce(sim));
-    expect(ofType(events, 'hit')).toHaveLength(3);
-    expect(ofType(events, 'weaponBroke')).toEqual([
-      expect.objectContaining({ riderId: 0, weapon: 'bottle' }),
-    ]);
-    expect(sim.riderStatus(0).weapon).toBe('hand');
-    expect(sim.riderStatus(0).durability).toBe(Infinity);
+    for (let i = 0; i < 8 && !sim.riderStatus(1).crashed; i++) {
+      events.push(...swingOnce(sim));
+      regroup(sim);
+    }
+    expect(ofType(events, 'hit').length).toBeGreaterThan(3);
+    expect(sim.riderStatus(0).weapon).toBe('bottle');
   });
 
   it('knocks a rider off at zero health and takes a better weapon', async () => {
     const sim = await sideBySide(['hand', 'bat']);
     const events: SimEvent[] = [];
-    // 12 damage a punch: nine punches take 100 health. The target drifts after each shove, so
-    // pull the bikes back together between swings.
-    for (let i = 0; i < 12 && !sim.riderStatus(1).crashed; i++) {
+    // The target drifts after each shove, so pull the bikes back together between swings.
+    for (let i = 0; i < 8 && !sim.riderStatus(1).crashed; i++) {
       events.push(...swingOnce(sim));
       regroup(sim);
     }
     const knock = ofType(events, 'crash').find((e) => e.riderId === 1);
     expect(knock?.cause).toBe('hit');
+    expect(ofType(events, 'hit').filter((e) => e.targetId === 1)).toHaveLength(5);
     expect(sim.riderStatus(1).health).toBe(0);
     expect(ofType(events, 'weaponSwap')).toEqual([
       expect.objectContaining({ riderId: 0, targetId: 1, weapon: 'bat', gave: 'hand' }),
@@ -198,21 +196,49 @@ describe('hits', () => {
 });
 
 describe('health', () => {
-  it('loses health in a crash and gets back on with at least the remount health', async () => {
-    const wall = { kind: 'box', halfExtents: [10, 1.5, 0.5], position: [0, 1.5, -60] } as const;
+  it.each([
+    ['bat', 3],
+    ['bottle', 4],
+    ['hand', 5],
+  ] as const)('a %s knocks a rider off in %i hits', async (weapon, hits) => {
+    const sim = await sideBySide([weapon, 'hand']);
+    const events: SimEvent[] = [];
+    for (let i = 0; i < 8 && !sim.riderStatus(1).crashed; i++) {
+      events.push(...swingOnce(sim));
+      regroup(sim);
+    }
+    expect(sim.riderStatus(1).crashed).toBe(true);
+    expect(ofType(events, 'hit').filter((e) => e.targetId === 1)).toHaveLength(hits);
+  });
+
+  it('crashes cost no health', async () => {
+    const wall = { kind: 'box', halfExtents: [10, 1.5, 0.5], position: [0, 1.5, -80] } as const;
     const sim = await sideBySide(['hand'], 0, withShapes(wall));
     const events: SimEvent[] = [];
-    let lowest = MAX_HEALTH;
     for (let i = 0; i < SIM_HZ * 15 && ofType(events, 'remount').length === 0; i++) {
       const crashed = events.some((e) => e.type === 'crash');
       sim.step([input({ throttle: crashed ? 0 : 1 })]);
       events.push(...sim.drainEvents());
-      lowest = Math.min(lowest, sim.riderStatus(0).health);
+      expect(sim.riderStatus(0).health).toBe(MAX_HEALTH);
     }
     expect(ofType(events, 'crash')[0]?.cause).toBe('impact');
-    expect(lowest).toBeLessThan(MAX_HEALTH);
     expect(ofType(events, 'remount')).toHaveLength(1);
-    expect(sim.riderStatus(0).health).toBeGreaterThanOrEqual(REMOUNT_HEALTH);
+  });
+
+  it('gets back on with full health after a knockdown', async () => {
+    const sim = await sideBySide(['bat', 'hand']);
+    for (let i = 0; i < 4 && !sim.riderStatus(1).crashed; i++) {
+      swingOnce(sim);
+      regroup(sim);
+    }
+    expect(sim.riderStatus(1).health).toBe(0);
+    const events: SimEvent[] = [];
+    for (let i = 0; i < SIM_HZ * 15 && ofType(events, 'remount').length === 0; i++) {
+      sim.step([]);
+      events.push(...sim.drainEvents());
+    }
+    expect(ofType(events, 'remount')).toHaveLength(1);
+    expect(sim.riderStatus(1).health).toBe(MAX_HEALTH);
   });
 });
 

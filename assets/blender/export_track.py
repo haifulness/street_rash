@@ -94,6 +94,7 @@ def metadata(track_id):
         "name": root["name"],
         "laps": int(root["laps"]),
         "length": round(length, 2),
+        **({"roadHalfWidth": float(root["road_half_width"])} if "road_half_width" in root else {}),
         "centerline": curve_points(centre),
         "racingLine": curve_points(bpy.data.objects["racingline"]),
         "spawns": [{"position": game(o.location), "yaw": yaw_of(o)} for o in objects("spawn_")],
@@ -111,7 +112,8 @@ def metadata(track_id):
         "collision": {
             "trimeshes": [trimesh(o) for o in objects("", "_col") if o.type == "MESH"],
             "boxes": [{"name": o.name, "halfExtents": [round(o.scale.x, 4), round(o.scale.z, 4), round(o.scale.y, 4)],
-                       "position": game(o.location), "yaw": yaw_of(o)} for o in objects("", "_colbox")],
+                       "position": game(o.location), "yaw": yaw_of(o),
+                       **({"knockable": True} if o.get("knockable") else {})} for o in objects("", "_colbox")],
         },
         "agents": json.loads(root["agents"]),
     }

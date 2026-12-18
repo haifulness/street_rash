@@ -82,7 +82,8 @@ export function updateWheel(
     travel + SWEEP_HEADROOM,
     // Only count surfaces the wheel moves into; a wall the tyre is already touching from the side is ignored.
     false,
-    undefined,
+    // Sensors (people, dogs, street tables) are ridden through, not over.
+    RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
     undefined,
     undefined,
     body,

@@ -87,37 +87,23 @@ class Burst {
   }
 }
 
-/** Sparks and impact flecks for weapon hits, glass for a breaking bottle, and camera shake. */
+/** Sparks and impact flecks for weapon hits, and camera shake. */
 export class HitFx {
   readonly root = new Object3D();
   private readonly sparks = new Burst(
     new MeshBasicMaterial({ color: new Color(1.0, 0.75, 0.35).multiplyScalar(6) }),
     new Vector3(0.012, 0.012, 0.06),
   );
-  private readonly glass = new Burst(
-    new MeshStandardMaterial({
-      color: 0x1f5a2c,
-      roughness: 0.05,
-      metalness: 0.1,
-      transparent: true,
-      opacity: 0.8,
-    }),
-    new Vector3(0.025, 0.004, 0.03),
-  );
   private shakeAmount = 0;
   private readonly offset = new Vector3();
 
   constructor() {
     this.root.name = 'hit-fx';
-    this.root.add(this.sparks.mesh, this.glass.mesh);
+    this.root.add(this.sparks.mesh);
   }
 
   hit(at: Vector3, damage: number): void {
     this.sparks.emit(at, Math.round(8 + damage * 0.6), 4 + damage * 0.08, 0.45, 1.2);
-  }
-
-  bottleBreak(at: Vector3): void {
-    this.glass.emit(at, 40, 3.5, 1.2, 0.8);
   }
 
   /** Shake the camera; `amount` in metres, it settles in about half a second. */
@@ -128,7 +114,6 @@ export class HitFx {
   /** Advance the pieces and nudge the camera (after the chase camera has placed it). */
   update(dt: number, camera: Camera): void {
     this.sparks.update(dt);
-    this.glass.update(dt);
     if (this.shakeAmount > 0.001) {
       this.offset.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
       camera.position.addScaledVector(this.offset, this.shakeAmount * 2);

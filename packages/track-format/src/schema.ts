@@ -34,6 +34,8 @@ const box = z.object({
   halfExtents: vec3,
   position: vec3,
   yaw: finite,
+  /** Small street furniture a bike rides through and knocks over, instead of a solid wall. */
+  knockable: z.boolean().optional(),
 });
 
 export const trackSchema = z.object({
@@ -45,6 +47,8 @@ export const trackSchema = z.object({
   length: z.number().positive(),
   /** Closed loop along the road centre, in driving order; the last point joins back to the first. */
   centerline: polyline.min(3),
+  /** Kerb-to-centre distance of the road, metres (riders stay within it); 4 when missing. */
+  roadHalfWidth: z.number().positive().optional(),
   /** Closed loop a fast rider follows; for bots. */
   racingLine: polyline.min(3),
   /** Starting grid, pole first. */

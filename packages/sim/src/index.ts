@@ -1,4 +1,4 @@
-export { Sim, initPhysics, SNAPSHOT, SNAPSHOT_STRIDE, AGENT_CRASH_SPEED } from './world';
+export { Sim, initPhysics, SNAPSHOT, SNAPSHOT_STRIDE, SMALL_HIT_KEEP } from './world';
 export type { SimOptions, SimSnapshot, RiderStatus } from './world';
 export { FixedStepLoop } from './loop';
 export { Rng } from './rng';
@@ -21,6 +21,17 @@ export {
   KIND as AGENT_KIND_SPECS,
 } from './ambient/kinds';
 export type { AgentKind } from './ambient/kinds';
-export { MAX_HEALTH, REMOUNT_HEALTH, type CombatEvent } from './combat/combat';
+export { MAX_HEALTH, type CombatEvent } from './combat/combat';
 export { SWING, type SwingPhase } from './combat/swing';
 export { swingSide, type Side } from './combat/target-side';
+export {
+  COUNTDOWN_SEC,
+  FINISH_GRACE_SEC,
+  RACE_PHASE,
+  Race,
+  type RaceEvent,
+  type RacePhase,
+  type RaceResult,
+} from './race/race';
+export { Bots, type BotOptions } from './ai/bots';
+export { personalityFor, ROSTER, type Difficulty, type Personality } from './ai/personalities';

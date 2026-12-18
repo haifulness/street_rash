@@ -22,6 +22,8 @@ export function mapFromTrack(track: TrackMeta): StaticMap {
     });
   }
   for (const box of track.collision.boxes) {
+    // Knockable props are sensors the sim adds separately (`KnockableProps`).
+    if (box.knockable) continue;
     shapes.push({
       kind: 'box',
       halfExtents: box.halfExtents,
