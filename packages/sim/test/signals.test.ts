@@ -35,6 +35,18 @@ describe('traffic lights', () => {
     ]);
   });
 
+  it('counts down to each change of colour', () => {
+    // Group 0 at the start: 6 s of green left; 1 s later 5 s; in amber, the amber's rest.
+    expect(signals.remaining(0, 0, 0)).toBeCloseTo(6);
+    expect(signals.remaining(0, 0, SIM_HZ)).toBeCloseTo(5);
+    expect(signals.remaining(0, 0, 7 * SIM_HZ)).toBeCloseTo(1);
+    // Red runs through its all-red gap and group 1's whole phase: 9 + 9 s from the end of amber.
+    expect(signals.remaining(0, 0, 8 * SIM_HZ)).toBeCloseTo(10);
+    expect(signals.state(0, 0, 8 * SIM_HZ + 10 * SIM_HZ - 1)).toBe(SIGNAL.RED);
+    expect(signals.state(0, 0, 18 * SIM_HZ)).toBe(SIGNAL.GREEN);
+    expect(signals.remaining(1, 0, 0)).toBe(Infinity);
+  });
+
   it('keeps green for the time given', () => {
     let green = 0;
     for (let tick = 0; tick < 36 * SIM_HZ; tick++)

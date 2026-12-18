@@ -25,6 +25,8 @@ const UP = new Vector3(0, 1, 0);
  */
 const NARROW_WIDTH = 6;
 const NARROW_DISTANCE = 3.6;
+/** Extra height in a narrow lane, metres: the camera looks down the lane over the rider's head. */
+const NARROW_RISE = 0.45;
 /** 1/s: how quickly the boom shortens and lengthens on entering and leaving a narrow lane. */
 const NARROW_RATE = 2;
 
@@ -96,7 +98,7 @@ export class ChaseCamera {
     const open = DISTANCE + SPEED_DISTANCE * t;
     const distance = open + (Math.min(open, NARROW_DISTANCE) - open) * this.narrow;
     toCamera.copy(this.heading).multiplyScalar(-distance);
-    toCamera.y = HEIGHT - EYE_HEIGHT;
+    toCamera.y = HEIGHT + NARROW_RISE * this.narrow - EYE_HEIGHT;
     const want = toCamera.length();
     toCamera.divideScalar(want);
     const clear = this.probe ? this.probe(eye, toCamera, want) : want;

@@ -1,0 +1,257 @@
+/* On-screen controls for phones, and the HUD moved out of their way. Only applies with `touch-mode` on <html>. */
+
+.touch-mode,
+.touch-mode body {
+  touch-action: none;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.touch-controls {
+  --pad-w: min(42vw, 300px);
+  --pad-h: 120px;
+  --gas: 108px;
+  --brake: 84px;
+  --swing: 88px;
+  --nitro: 72px;
+  --gap: 12px;
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  color: #fff;
+  font:
+    800 14px/1 system-ui,
+    sans-serif;
+  letter-spacing: 0.06em;
+}
+.touch-controls[hidden] {
+  display: none;
+}
+.touch-controls > *,
+.touch-btn {
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* Left thumb: drag across the pad to steer; the knob follows the thumb. */
+.touch-steer {
+  position: absolute;
+  left: calc(16px + env(safe-area-inset-left));
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  width: var(--pad-w);
+  height: var(--pad-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  box-sizing: border-box;
+  border-radius: calc(var(--pad-h) / 2);
+  background: rgba(10, 10, 14, 0.4);
+  border: 2px solid rgba(255, 255, 255, 0.22);
+}
+.touch-steer-arrow {
+  font-size: 22px;
+  opacity: 0.55;
+}
+.touch-steer-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--pad-h) - 28px);
+  height: calc(var(--pad-h) - 28px);
+  margin: calc((var(--pad-h) - 28px) / -2) 0 0 calc((var(--pad-h) - 28px) / -2);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.28);
+  border: 2px solid rgba(255, 255, 255, 0.6);
+}
+
+/* Right thumb: gas in the corner, brake to its left, swing above, nitro between. */
+.touch-buttons {
+  position: absolute;
+  right: calc(12px + env(safe-area-inset-right));
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  width: calc(var(--gas) + var(--brake) + var(--gap));
+  height: calc(var(--gas) + var(--swing) + var(--gap));
+  pointer-events: none;
+}
+.touch-btn {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(10, 10, 14, 0.45);
+  border: 3px solid rgba(255, 255, 255, 0.35);
+  text-shadow: 0 1px 2px #000;
+}
+.touch-btn.held {
+  background: rgba(255, 255, 255, 0.35);
+  border-color: #fff;
+}
+.touch-throttle {
+  right: 0;
+  bottom: 0;
+  width: var(--gas);
+  height: var(--gas);
+  border-color: rgba(74, 222, 128, 0.7);
+}
+.touch-brake {
+  right: calc(var(--gas) + var(--gap));
+  bottom: 0;
+  width: var(--brake);
+  height: var(--brake);
+  border-color: rgba(248, 113, 113, 0.7);
+}
+.touch-swing {
+  right: calc((var(--gas) - var(--swing)) / 2);
+  bottom: calc(var(--gas) + var(--gap));
+  width: var(--swing);
+  height: var(--swing);
+  border-color: rgba(255, 90, 31, 0.8);
+}
+.touch-swing[data-ready='true'] {
+  background: rgba(253, 230, 138, 0.4);
+  border-color: #fde68a;
+}
+.touch-nitro {
+  right: calc(var(--gas) + var(--gap) / 2);
+  bottom: calc(var(--brake) + var(--gap));
+  width: var(--nitro);
+  height: var(--nitro);
+  font-size: 12px;
+  border-color: rgba(56, 189, 248, 0.8);
+}
+.touch-controls[data-mode='walking'] .touch-nitro {
+  visibility: hidden;
+}
+
+.touch-pause {
+  position: absolute;
+  left: 50%;
+  top: calc(8px + env(safe-area-inset-top));
+  width: 48px;
+  height: 48px;
+  margin-left: -24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(10, 10, 14, 0.55);
+  color: #fff;
+  font:
+    800 16px/1 system-ui,
+    sans-serif;
+}
+
+/* Narrow (portrait phones): smaller pad and buttons so the two thumbs' areas don't meet. */
+@media (max-width: 480px) {
+  .touch-controls {
+    --pad-w: 40vw;
+    --pad-h: 110px;
+    --gas: 96px;
+    --brake: 72px;
+    --swing: 80px;
+    --nitro: 62px;
+    --gap: 10px;
+    font-size: 12px;
+  }
+}
+
+/* Short (landscape phones): shorter cluster so it stays clear of the top-right panels. */
+@media (max-height: 480px) {
+  .touch-controls {
+    --pad-h: 100px;
+    --gas: 92px;
+    --brake: 74px;
+    --swing: 76px;
+    --nitro: 62px;
+    --gap: 10px;
+  }
+}
+
+/* The HUD moves to the top band; the bottom of the screen belongs to the thumbs. */
+.touch-mode #debug {
+  top: calc(4px + env(safe-area-inset-top));
+  left: calc(4px + env(safe-area-inset-left));
+  padding: 3px 6px;
+  font-size: 9px;
+  opacity: 0.75;
+}
+.touch-mode #hud {
+  top: calc(100px + env(safe-area-inset-top));
+  right: calc(12px + env(safe-area-inset-right));
+  bottom: auto;
+}
+.touch-mode .hud-speed span {
+  font-size: 34px;
+}
+.touch-mode .hud-nitro {
+  width: 130px;
+  height: 14px;
+  margin-left: auto;
+}
+.touch-mode .hud-nitro span {
+  font-size: 9px;
+  line-height: 14px;
+}
+.touch-mode .race-panel {
+  top: calc(8px + env(safe-area-inset-top));
+  right: calc(12px + env(safe-area-inset-right));
+}
+.touch-mode .race-position span {
+  font-size: 34px;
+}
+.touch-mode .race-lap {
+  font-size: 14px;
+}
+.touch-mode .race-clock {
+  font-size: 13px;
+}
+.touch-mode .hud-minimap {
+  top: calc(60px + env(safe-area-inset-top));
+  left: calc(12px + env(safe-area-inset-left));
+  bottom: auto;
+  width: 112px !important;
+  height: 112px !important;
+}
+.touch-mode .hud-combat {
+  top: calc(182px + env(safe-area-inset-top));
+  left: calc(12px + env(safe-area-inset-left));
+  bottom: auto;
+  width: 140px;
+  font-size: 12px;
+}
+.touch-mode .hud-health {
+  height: 10px;
+}
+.touch-mode .hud-hint {
+  top: calc(64px + env(safe-area-inset-top));
+  font-size: 18px;
+}
+.touch-mode .hud-notice {
+  font-size: 20px;
+  padding: 8px 18px;
+}
+.touch-mode .hud-flash {
+  font-size: 22px;
+}
+.touch-mode .race-countdown {
+  font-size: 84px;
+}
+.touch-mode .hud-bike-arrow svg {
+  width: 56px;
+  height: 56px;
+}
+
+/* Landscape: speed and nitro sit beside the race panel instead of under it. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .touch-mode #hud {
+    top: calc(8px + env(safe-area-inset-top));
+    right: calc(110px + env(safe-area-inset-right));
+  }
+  .touch-mode .hud-notice {
+    top: 30%;
+  }
+}

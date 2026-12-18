@@ -63,7 +63,7 @@ export class ResultsScreen {
           <dt>Total</dt><dd>$${pay.total}</dd>
         </dl>
         <p class="results-note">Winnings preview: the server confirms the payout once accounts exist.</p>
-        <button type="button" data-restart>Race again (R)</button>
+        <button type="button" data-restart>Race again<span class="key-hint"> (R)</span></button>
       </div>`;
     this.root.querySelector('[data-restart]')!.addEventListener('click', this.onRestart);
     this.root.hidden = false;

@@ -68,3 +68,49 @@
   letter-spacing: 0.06em;
   cursor: pointer;
 }
+
+/* Small screens (phones): the cards wrap two to a row and the card scrolls if it must. */
+@media (max-width: 760px), (max-height: 520px) {
+  .garage {
+    padding: 12px;
+    box-sizing: border-box;
+  }
+  .garage-card {
+    width: min(100%, 720px);
+    max-height: calc(100dvh - 24px);
+    box-sizing: border-box;
+    padding: 16px;
+    overflow-y: auto;
+    touch-action: pan-y;
+  }
+  .garage-weapons {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .garage-weapon {
+    width: auto;
+    padding: 10px 12px;
+  }
+  .garage-weapon strong {
+    font-size: 15px;
+  }
+  .garage-start {
+    position: sticky;
+    bottom: 0;
+    padding: 16px;
+    font-size: 18px;
+  }
+}
+@media (max-height: 520px) {
+  .garage h1 {
+    font-size: 20px;
+  }
+  .garage p {
+    margin-bottom: 8px;
+  }
+}
+.touch-mode .key-hint {
+  display: none;
+}

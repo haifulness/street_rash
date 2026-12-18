@@ -10,14 +10,18 @@ import {
   MeshStandardMaterial,
   Object3D,
   Quaternion,
+  Raycaster,
   Vector3,
+  type Intersection,
 } from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { vertexColor } from 'three/tsl';
 import { IrradianceNode, MeshStandardNodeMaterial } from 'three/webgpu';
 import type { AssetLibrary } from './assets';
+import { LIVE_SIGNAL_PART } from './signals-view';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
+const UP = new Vector3(0, 1, 0);
 
 /** Chunks start loading this far (horizontal distance to their bounding circle) from the camera… */
 const LOAD_DISTANCE = 320;
@@ -34,6 +38,8 @@ const PROP_DISTANCE = 220;
 
 /** Materials whose colour comes from each instance (props) or each vehicle (paint). */
 const TINTED = /^M_(tint_|paint$)/;
+/** Surfaces that roof a road: the tunnel's ceiling, and the bridge deck's underside (retaining wall). */
+const COVER = /^M_(tunnel_ceiling|retaining_wall)$/;
 
 interface ChunkState {
   index: number;
@@ -44,6 +50,8 @@ interface ChunkState {
   group?: Group | undefined;
   lod0: Object3D[];
   lod1: Object3D[];
+  /** Meshes that roof a road (see COVER). */
+  cover: Mesh[];
   loading: boolean;
   props?: Group | undefined;
   proxy?: Object3D;
@@ -63,6 +71,8 @@ export class TrackView {
   private readonly scratch = new Vector3();
   /** Props a bike knocked over: drawn on their side. */
   private readonly knocked = new Set<TrackProp>();
+  private readonly ray = new Raycaster();
+  private readonly hits: Intersection[] = [];
 
   private constructor(
     readonly track: TrackMeta,
@@ -78,6 +88,7 @@ export class TrackView {
       file: c.file,
       lod0: [],
       lod1: [],
+      cover: [],
       loading: false,
     }));
     // Each prop belongs to the chunk whose centre is nearest.
@@ -128,6 +139,29 @@ export class TrackView {
     }
   }
 
+  /** A prop model, once loaded. */
+  propModel(model: string): GLTF | undefined {
+    return this.propModels.get(model);
+  }
+
+  /**
+   * Height of the roof over `at` (a tunnel ceiling or a bridge deck), metres above it, or Infinity
+   * with open sky within `max`. Only loaded chunks count.
+   */
+  roofAbove(at: Vector3, max = 12): number {
+    this.ray.set(at, UP);
+    this.ray.far = max;
+    let best = Infinity;
+    for (const c of this.chunks) {
+      if (!c.group || !c.cover.length) continue;
+      if ((at.x - c.center.x) ** 2 + (at.z - c.center.z) ** 2 > (c.radius + max) ** 2) continue;
+      for (const hit of this.ray.intersectObjects(c.cover, false, this.hits))
+        best = Math.min(best, hit.distance);
+      this.hits.length = 0;
+    }
+    return best;
+  }
+
   /** Number of chunks currently loaded (for the debug overlay). */
   get loadedChunks(): number {
     return this.chunks.filter((c) => c.group).length;
@@ -171,10 +205,12 @@ export class TrackView {
       group.add(gltf.scene);
       c.lod0 = [];
       c.lod1 = [];
+      c.cover = [];
       gltf.scene.traverse((n) => {
         if (/_lod0$/.test(n.name)) c.lod0.push(n);
         else if (/_lod1$/.test(n.name)) c.lod1.push(n);
         if (!(n instanceof Mesh)) return;
+        if (COVER.test((n.material as Material).name)) c.cover.push(n);
         n.material = this.baked((n.material as Material).name);
         n.castShadow = true;
         n.receiveShadow = true;
@@ -200,6 +236,7 @@ export class TrackView {
     c.props = undefined;
     c.lod0 = [];
     c.lod1 = [];
+    c.cover = [];
   }
 
   /**
@@ -296,6 +333,8 @@ export class TrackView {
       gltf.scene.traverse((n) => {
         if (!(n instanceof Mesh)) return;
         const parts = Array.isArray(n.material) ? n.material : [n.material];
+        // A traffic light's lamps and countdown are drawn live (SignalsView).
+        if (parts.some((m: Material) => LIVE_SIGNAL_PART.test(m.name))) return;
         const mesh = new InstancedMesh(n.geometry, n.material, list.length);
         mesh.name = `${model}:${n.name}`;
         const tinted = parts.some((m: Material) => TINTED.test(m.name));

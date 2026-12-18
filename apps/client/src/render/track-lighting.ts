@@ -19,11 +19,33 @@ import { RenderPipeline, type WebGPURenderer } from 'three/webgpu';
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 /** Distance covered by the shadow cascades; beyond it the baked light carries the scene. */
 const SHADOW_FAR = 260;
+/** Extra exposure under a roof (tunnel, bridge deck) once the eye has adjusted, stops. */
+const ROOFED_STOPS = 1.1;
+/** How quickly the eye adjusts, 1/s: slowly to the dark, quicker back to daylight. */
+const DARK_ADAPT_RATE = 1.2;
+const LIGHT_ADAPT_RATE = 2.6;
+
+/**
+ * Eye adaptation as stops of extra exposure: eases up under a roof and back down outside, faster on
+ * the way out so a tunnel exit glares only briefly.
+ */
+export class ExposureAdapter {
+  stops = 0;
+
+  update(roofed: boolean, dt: number): number {
+    const target = roofed ? ROOFED_STOPS : 0;
+    const rate = target > this.stops ? DARK_ADAPT_RATE : LIGHT_ADAPT_RATE;
+    this.stops += (target - this.stops) * (1 - Math.exp(-rate * dt));
+    return this.stops;
+  }
+}
 
 export interface TrackLighting {
   sun: DirectionalLight;
   /** Draws a frame: scene, tone mapping and sRGB, then the colour grade. */
   render: () => void;
+  /** Adjust the exposure for the camera being under a roof or not, `dt` seconds on. */
+  adapt: (roofed: boolean, dt: number) => void;
 }
 
 /**
@@ -80,5 +102,12 @@ export async function setupTrackLighting(
   // Tone mapping and sRGB happen in `display`, before the grade, which works on display values.
   pipeline.outputColorTransform = false;
   pipeline.outputNode = lut ? lut3D(display, texture3D(lut.texture3D), lut.size, float(1)) : display;
-  return { sun, render: () => pipeline.render() };
+  const eye = new ExposureAdapter();
+  return {
+    sun,
+    render: () => pipeline.render(),
+    adapt: (roofed, dt) => {
+      renderer.toneMappingExposure = 2 ** (lighting.exposure + eye.update(roofed, dt));
+    },
+  };
 }

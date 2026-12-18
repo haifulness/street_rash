@@ -19,6 +19,7 @@ import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { assetRoot, instantiate, LodSwitch } from './assets';
 import { type Crew, crewTexture } from './crews';
+import { Headlight } from './headlight';
 import { applyInterpolatedPose, lerpField } from './interpolate';
 import { RiderView, type RiderPose, type WeaponModels } from './rider-view';
 
@@ -45,6 +46,8 @@ export interface BikeModels {
   police?: boolean;
   /** The rider's crew: its badge goes on the rider and on both sides of the bike's tank. */
   crew?: Crew | undefined;
+  /** The headlamp also casts real light (the player's bike only: lights cost every shader). */
+  spotlight?: boolean;
 }
 
 /** Physics state a bike's moving parts follow. Angles in radians, compressions in metres. */
@@ -58,6 +61,8 @@ interface PartsPose {
 interface BikeParts {
   /** Where the rider sits: the rider's origin goes here while riding. */
   readonly seat: Object3D;
+  /** The headlamp's lens, when the model marks it. */
+  readonly headlamp?: Object3D | undefined;
   pose(p: PartsPose): void;
   tick(dt: number, cameraDistance: number): void;
 }
@@ -76,6 +81,8 @@ export class BikeView {
   private readonly pose: PartsPose = { fork: 0, spin: 0, compressionFront: 0, compressionRear: 0 };
   private readonly worldPos = new Vector3();
   private readonly lights: PoliceLights | undefined;
+  private readonly headlight: Headlight;
+  private headlightOn = false;
   private readonly ridingPose: RiderPose = {
     state: 0,
     phase: 0,
@@ -108,6 +115,13 @@ export class BikeView {
       ? new ModelParts(this.lean, stats, model, color, models.bike, models.crew)
       : new PlaceholderParts(this.lean, groundY, stats, model, color, !models.rider);
     if (models.police) this.lights = new PoliceLights(this.lean, this.parts.seat);
+    // The lamp in the leaning frame where the model's socket is (it doesn't turn with the bars).
+    const lamp = new Vector3(0, 0.95, -0.85);
+    if (this.parts.headlamp) {
+      this.lean.updateWorldMatrix(true, true);
+      this.lean.worldToLocal(this.parts.headlamp.getWorldPosition(lamp));
+    }
+    this.headlight = new Headlight(this.lean, lamp, models.spotlight ?? false);
     if (models.rider)
       this.rider = new RiderView(models.rider, models.outfit ?? 0, model.seatPose, models.weapons, models.crew);
   }
@@ -166,6 +180,11 @@ export class BikeView {
     this.recoilRate += roll;
   }
 
+  /** Light the headlamp (in a tunnel); it fades on and off. */
+  setHeadlight(on: boolean): void {
+    this.headlightOn = on;
+  }
+
   /** Per-frame work independent of the sim: rider animation and level of detail. */
   tick(dt: number, camera: Object3D): void {
     // Recoil: a damped spring on the extra lean.
@@ -176,6 +195,7 @@ export class BikeView {
     const distance = this.worldPos.distanceTo(camera.position);
     this.parts.tick(dt, distance);
     this.lights?.tick(dt);
+    this.headlight.update(this.headlightOn && this.root.visible, dt);
     this.root.updateMatrixWorld(true);
     this.rider?.update(this.ridingPose, this.parts.seat, dt, distance);
   }
@@ -243,6 +263,7 @@ class PoliceLights {
 
 /** Drives the named nodes of a Blender bike (docs/art-guide.md) and seats the rider model on it. */
 class ModelParts implements BikeParts {
+  readonly headlamp: Object3D | undefined;
   private readonly fork: Object3D;
   private readonly forkLower: Object3D;
   private readonly swingarm: Object3D;
@@ -309,6 +330,7 @@ class ModelParts implements BikeParts {
       }
     });
     this.seat = node('socket_seat');
+    this.headlamp = root.getObjectByName('socket_headlight');
     if (crew) tankBadges(root, this.seat, crew);
     this.lods.push(new LodSwitch(root));
   }

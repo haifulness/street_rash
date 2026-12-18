@@ -116,7 +116,7 @@ Arcade-feel, not a simulator. One **dynamic rigid body** per bike (capsule/box c
 - **Steering:** yaw torque scaled by speed and `handling`; visual **lean** is computed (70% of the angle that balances the turn, capped at 30°, rolling in more slowly on heavier bikes) and applied to the render model and rider pose, not to the physics body — keeps the bike from falling over, and keeps heavy street bikes from lying over on their side.
 - **Upright stabilisation:** angular constraint (lock X/Z rotation with soft spring) while riding; released on knockdown so the rider ragdolls/tumbles.
 - **Grip:** lateral velocity damping scaled by tire grip; surfaces (asphalt, cobble, dirt) tagged on colliders modify grip.
-- **Nitro (Enter):** while active, +thrust and +top speed for `nitroDuration`; then `nitroCooldown` starts. Values come from stats.
+- **Nitro (Enter):** while active, +thrust and +top speed for `nitroDuration`; then `nitroCooldown` starts. Values come from stats. A landed hit takes 35% of the cooldown off for the striker, and a knockdown makes the boost ready at once (`Nitro.recharge`), so fighting also helps win the race.
 - **Collisions:** contact force events above a threshold against walls, vehicles, cows or pedestrians → `crash` (knockdown). Side-swipes between bikes push, not crash.
 
 ## 6. Combat
@@ -186,7 +186,13 @@ Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (
   - a cost for the oncoming lane;
   - a large penalty for a head-on.
   A vehicle alongside rules out cutting across it. A boxed-in bot creeps at 1.5 m/s rather than stopping dead.
-- **Combat.** A bot swings when a rider is within reach on one side. Bots with aggression ≥ 0.45 close to just inside reach, but only on straights and only when nothing is in the way. Nitro fires on straights by nitro habit.
+- **Combat.** A bot swings when a rider is within reach on one side (a hit zone 2.6 m long, so a rider half a bike ahead or behind counts). Bots with aggression ≥ 0.45 close to just inside reach of a rider within 7 m ahead or behind, but only on straights and only when nothing is in the way. Nitro fires on straights by nitro habit.
+- **Duels.**
+  - Every half second, a racer with aggression ≥ 0.3 may pick a fight with the nearest rider within 30 m on its way. The chance is aggression × 0.4, and the player counts as half as far away.
+  - Like a hunting cop, it then catches up, or waits (never below 8 m/s) for a rider behind, and holds just inside reach beside them, swinging more eagerly.
+  - A duel lasts 4–8 s. It ends sooner when the bot lands a blow, the target goes down, slows below 6 m/s or finishes, or they get 45 m apart.
+  - The bot then rests 5–10 s before picking another fight.
+  - On the fork test track this about doubles the blows per race, from about 10 to about 20.
 - **Personalities.** Seven named riders (`personalities.ts`). Difficulty scales skill and aggression. Rubber-banding moves skill by at most 3–8% with the gap to the player.
 
 ### 7.1 Race flow
@@ -246,8 +252,8 @@ With 184 agents on Old Quarter Run, a sim tick costs ≈ 0.2 ms for one rider an
 - **People:** MPFB2 base humans with varied body types, clothing per region, shared skeleton; riders, pedestrians and joggers share one rig.
 - **Riders:** heavy-set, muscular street racers in full-face helmets (smoked visor, centre stripe, vents, spoiler). Six street styles, one model each (`riders/rider_<style>.glb`, same skeleton and clips): leather jacket and jeans, open vest over a bare chest with a belt and chain, blazer over a shirt, track suit, shirtless with jeans, and tee with jeans. Clothing stands off the body and is smoothed, so it reads as fabric rather than paint; untucked tops and jackets hang over the seat, and the trousers' seat is filled in. Each style has a few colour palettes (`outfits` extra, tinting the `M_<slot>` materials). Police ride `rider_police.glb`: a navy race suit with hi-vis stripes and armour.
 - **Crews:** each racer rides for a street crew (`apps/client/src/render/crews.ts`: Phantom 13, Black Cobras, Night Wings, Bone Yard, Steel Daggers, Hell Hounds, Thunder Kings, Iron Claws), with a club badge drawn in the browser: the crew name round a coloured ring, an emblem in the middle. It sits on the rider's back (a patch on clothes, the emblem as a tattoo on bare skin), on both sides of the helmet (`M_crew_*` decal meshes the rider generator UV-maps for the client to texture) and on both sides of the bike's tank (decals projected onto the paint), and the results table lists each rider's crew. Police wear no badge.
-- **Streets:** the Old Quarter street is 12 m kerb to kerb, three 4 m lanes; traffic keeps to the outer lanes, one each way (4 m from the centre line), leaving the middle lane for racers to pass, so the pack stays close enough to fight. 3 m sidewalks.
-- **Street furniture:** traffic lights on gantries before every crossing (red lit, with a countdown), road signs (speed limit, no entry, give way, no parking, no horn), blue street-name plates, street lamps, green wheeled bins and small roadside shrines. Built in `assets/blender/generators/facade.py`, placed by `TrackBuilder.street_furniture`; all instanced props with collision boxes.
+- **Streets:** the Old Quarter's main road and side streets are 7.2 m kerb to kerb: two 3.6 m lanes, one each way, with a dashed centre line. The shortcuts are single lane: the back street is 4.4 m with one-way traffic the race's way, the alley 3.2 m, and the cut across the square 4 m. Narrow roads keep riders close enough to fight. The grid is two abreast, 3.2 m between rows. The route has 3 m sidewalks.
+- **Street furniture:** traffic lights on gantries before every crossing (lamps and countdown driven live by the sim's signals), road signs (speed limit, no entry, give way, no parking, no horn), blue street-name plates, street lamps, green wheeled bins and small roadside shrines. Built in `assets/blender/generators/facade.py`, placed by `TrackBuilder.street_furniture`; all instanced props with collision boxes.
 - **Animals:** dogs and cows modelled and rigged in Blender with small hand-keyed sets (idle, walk, trot/run, flee, flinch).
 - **Vehicles:** cars, trucks, tuk-tuks, buses as realistic but original models (no real brand logos).
 - **Light:** each track has one time of day (e.g. Old Quarter late afternoon), baked lightmaps for static geometry, a matching HDRI, and a real-time sun for moving objects.
@@ -296,6 +302,15 @@ Budgets: ≤ 800 draw calls on High (WebGPU), ≤ 400 on Low; `InstancedMesh`/`B
 - **Traffic lights** (`packages/sim/src/ambient/signals.ts`): a fixed cycle from the tick (green, amber, all-red; then the other way), so races replay exactly. At each junction the first road listed is one group and every other road the other. The snapshot carries two colours per junction (`SimSnapshot.signals`) for the client to light the lamps.
   - Cars stop at a line 1.5 m short of the road they cross, on red or on an amber they can stop for.
   - Racers are never made to stop: the danger of running a red is the cross traffic.
+  - The client lights them (`apps/client/src/render/signals-view.ts`). Each traffic-light prop is matched to its junction and group, and its lamps are drawn live: one lit lamp per head, plus a countdown to the next change (`Signals.remaining`).
+- **Guidance in the client:**
+  - `ui/route-guide.ts` shows a hint 2.5 s before each fork ("ALLEY ←") and a wrong-way notice down a side street.
+  - `ui/minimap.ts` draws a corner map turned with the camera, with racers and police as dots.
+  - Painted fork arrows on the route (`fork_arrow` in `generators/track.py`) mark each fork.
+- **Under a roof** (tunnel ceiling or bridge deck, found by `TrackView.roofAbove`):
+  - exposure eases up by as much as 1.1 stops, and falls back faster outside;
+  - bikes switch on headlight beams;
+  - the player's bike also lights the road with a spot light.
 - **Building the network** (`assets/blender/generators/network.py`, `ground.py`, `track.py`):
   - Streets are laid out as centre lines with widths. Junctions are found where they cross or end on one another.
   - The ground of every street, the plazas and the rounded junction corners is one constrained triangulation, where road wins over plaza, sidewalk and shoulder. Kerbs are the edges where sidewalk meets the rest.
