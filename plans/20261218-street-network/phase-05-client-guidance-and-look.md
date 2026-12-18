@@ -1,5 +1,40 @@
 # Phase 05 — Client: route guidance, minimap, live traffic lights, tunnel look
 
+## As built
+
+- **Minimap:** built. The game spec lists a minimap in the HUD, so the open plan question is settled that way.
+- **Live traffic lights** (`render/signals-view.ts`):
+  - Each traffic-light prop is matched to the nearest signalled junction. Its group comes from the road it faces: the sim's rule, via `RouteNetwork.locate`, 6 m out along the lens direction.
+  - `TrackView` draws the props without their lamps and countdown (`LIVE_SIGNAL_PART`). `SignalsView` redraws the lamps as instanced meshes with a per-instance colour (one lit lamp per head) and replaces the baked "27" with a canvas screen.
+  - The countdown comes from the new `Signals.remaining` (seconds until the colour changes), in the lit lamp's colour.
+- **Route guidance** (`ui/route-guide.ts`):
+  - `RouteGuide` keeps its own `RouteNetwork` position for the player and lists the forks off the route, with the side each turns off to.
+  - On the route, a fork is announced once, for 2 s, when it is 2.5 s ahead (25–110 m): "ALLEY ←", "ACROSS THE SQUARE ←" or "SHORTCUT →".
+  - Riding faster than 3 m/s down a side street for 1 s shows "WRONG WAY · BACK TO THE ROUTE". The sim's wrong-way rule doesn't cover side streets.
+  - Painted fork arrows (`fork_arrow` in `generators/track.py`) sit on the route 40 m and 22 m before each fork, in the two race-direction lanes: a straight arrow with an arm angled toward the branch.
+- **Minimap** (`ui/minimap.ts`): a 184 px round canvas, bottom left. It shows 240 m around the player, turned with the camera heading. It draws the route, branches and side streets as pre-built `Path2D`s, with racers as white dots and police as red and blue blinking dots.
+- **Tunnel look:**
+  - `TrackView.roofAbove` casts a ray up against the loaded chunks' tunnel-ceiling and retaining-wall meshes (only a few triangles).
+  - With a roof within 12 m of the camera, exposure eases up to +1.1 stops (`ExposureAdapter`). It adapts at 1.2/s in the dark and 2.6/s back to daylight, so exits glare only briefly.
+  - Each bike checks for a roof every 4 frames and fades on a headlight (`render/headlight.ts`). The headlight is an additive beam cone at the model's `socket_headlight`. The player's bike also has a real spot light, always in the scene at intensity 0 when off, so switching it never rebuilds shaders.
+  - No separate sun-shadow exclusion is needed: the tunnel lid and ceiling cast CSM shadows, so no sun gets in.
+  - Echoing sound waits for audio.
+- **Camera in alleys:** the narrow-lane boom also lifts the camera 0.45 m, for a steeper look down the lane.
+
+## Checks
+
+- **Client unit tests:**
+  - lamp per colour, countdown text, and each light's junction and group;
+  - fork side and the hint shown once for 2 s, plus the off-route notice;
+  - minimap projection;
+  - the alley camera rise.
+- **Sim:** `Signals.remaining` counts down to each colour change.
+- **Browser:**
+  - the light facing the player shows green with a green countdown in step with the sim's state;
+  - "ALLEY ←" shows for 1.9 s before the alley, matching the minimap's branch;
+  - the tunnel's roofed stretch is detected along its whole length, headlights come on, and exposure rises only a little on a 2 s pass at 80 km/h;
+  - 40–55 fps in the pane, as before.
+
 ## Context
 
 - `apps/client/src/ui/hud.ts` (notices, bike arrow), `render/track-view.ts` (chunks, props), `render/chase-camera.ts`, `render/track-lighting.ts` (exposure, LUT).

@@ -44,7 +44,7 @@ Turn the Old Quarter track from one closed loop into a small street network that
 | 02 | [Sim on the network: progress, resets, bots, traffic, walkers, signals](phase-02-sim-on-the-network.md) | 01 | 8 d · ✅ 2026-12-18 |
 | 03 | [Generator: network builder, junctions, fork, alley, square](phase-03-generator-flat-network.md) | 01 | 8 d · ✅ 2026-12-18 |
 | 04 | [Elevation: overpass and underpass](phase-04-overpass-and-underpass.md) | 02, 03 | 6 d · ✅ 2026-12-18 |
-| 05 | [Client: route guidance, minimap, live traffic lights, tunnel look](phase-05-client-guidance-and-look.md) | 02, 03 | 4 d |
+| 05 | [Client: route guidance, minimap, live traffic lights, tunnel look](phase-05-client-guidance-and-look.md) | 02, 03 | 4 d · ✅ 2026-12-18 |
 | 06 | [Balance, performance and validation](phase-06-balance-performance-validation.md) | 04, 05 | 3 d |
 
 About 6–7 weeks for one person. Phases 02 and 03 can run in parallel once 01 is done. Phase 03 first ships a **flat** network (fork, alley, square, junctions) so the whole pipeline works end to end before any ramps.
@@ -64,7 +64,7 @@ About 6–7 weeks for one person. Phases 02 and 03 can run in parallel once 01 i
 
 1. **Shortcuts:** I propose balanced shortcuts, with a short but cluttered alley being about the same time for a clean rider. The other way is risky shortcuts that are clearly faster but easy to crash in.
 2. **Red lights:** should running a red light matter? Options: just traffic (cross traffic is the danger), or it also calls the police onto you.
-3. **Minimap:** a small corner minimap showing the route and branches, or only signs and arrows on the road at forks?
+3. **Minimap:** a small corner minimap showing the route and branches, or only signs and arrows on the road at forks? *Built in phase 05, as the game spec's HUD lists one; the road arrows and signs are there too.*
 
 ## Risks
 

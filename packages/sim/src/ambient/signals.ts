@@ -33,12 +33,31 @@ export class Signals {
   state(junction: number, group: 0 | 1, tick: number): Signal {
     const c = this.cycles[junction];
     if (!c) return SIGNAL.GREEN;
-    const half = c.green + c.amber + c.allRed;
-    const period = 2 * half;
-    const t = (((tick / SIM_HZ + c.offset + (group === 1 ? half : 0)) % period) + period) % period;
+    const t = this.phase(junction, group, tick);
     if (t < c.green) return SIGNAL.GREEN;
     if (t < c.green + c.amber) return SIGNAL.AMBER;
     return SIGNAL.RED;
+  }
+
+  /**
+   * Seconds until group `group` of junction `junction` changes colour after `tick`: what the
+   * countdown on the light shows. Infinity for a junction without lights.
+   */
+  remaining(junction: number, group: 0 | 1, tick: number): number {
+    const c = this.cycles[junction];
+    if (!c) return Infinity;
+    const t = this.phase(junction, group, tick);
+    if (t < c.green) return c.green - t;
+    if (t < c.green + c.amber) return c.green + c.amber - t;
+    return 2 * (c.green + c.amber + c.allRed) - t;
+  }
+
+  /** Seconds into the junction's cycle as group `group` sees it: green, amber, then red. */
+  private phase(junction: number, group: 0 | 1, tick: number): number {
+    const c = this.cycles[junction]!;
+    const half = c.green + c.amber + c.allRed;
+    const period = 2 * half;
+    return (((tick / SIM_HZ + c.offset + (group === 1 ? half : 0)) % period) + period) % period;
   }
 
   /** Two values per junction: the colour for group 0, then for group 1. */

@@ -13,6 +13,7 @@ import { Bots, FixedStepLoop, RACE_PHASE, RIDER_STATE, Sim } from '@street-rash/
 import { Vector3 } from 'three';
 import { createTuningPanel } from './dev/tuning-panel';
 import { Keyboard } from './input/keyboard';
+import { mergeInputs, TouchControls, touchEnvironment, wantsTouch } from './input/touch';
 import { AgentView } from './render/agent-view';
 import { AssetLibrary } from './render/assets';
 import { BikeView } from './render/bike-view';
@@ -20,11 +21,14 @@ import { crewOf } from './render/crews';
 import { ChaseCamera } from './render/chase-camera';
 import { createMapView } from './render/map-view';
 import { createView } from './render/scene';
+import { SignalsView } from './render/signals-view';
 import { setupTrackLighting } from './render/track-lighting';
 import { TrackView } from './render/track-view';
 import { pickWeapon } from './ui/garage';
 import { Hud } from './ui/hud';
 import { ordinal, RaceHud } from './ui/race-hud';
+import { Minimap, type MapDot } from './ui/minimap';
+import { RouteGuide } from './ui/route-guide';
 import { ResultsScreen } from './ui/results';
 import { HitFx } from './render/hit-fx';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
@@ -58,6 +62,10 @@ const DEFAULT_TRACK = 'vn-old-quarter';
 const DEFAULT_PLAYER_WEAPON: WeaponId = 'bottle';
 /** `?map=proving` keeps the flat proving ground for handling work. */
 const PROVING = 'proving';
+/** A roof (tunnel ceiling, bridge deck) this close overhead darkens the view and lights the lamps, metres. */
+const ROOF_REACH = 12;
+/** Each bike checks for a roof every this many frames. */
+const ROOF_CHECK_EVERY = 4;
 
 async function main(): Promise<void> {
   const canvas = document.querySelector<HTMLCanvasElement>('#game');
@@ -71,6 +79,10 @@ async function main(): Promise<void> {
   // The garage picks the player's weapon, shown while the race loads behind it. `?weapon=` and dev
   // autopilot skip it.
   const weaponParam = params.get('weapon');
+  // On-screen controls on phones (or with `?touch`), alongside the keyboard. Set before the garage so
+  // it shows touch labels too.
+  const useTouch = wantsTouch(params, touchEnvironment());
+  if (useTouch) document.documentElement.classList.add('touch-mode');
   const garage =
     weaponParam !== null || (import.meta.env.DEV && params.has('autopilot'))
       ? Promise.resolve(getWeapon(weaponParam ?? DEFAULT_PLAYER_WEAPON).id)
@@ -109,6 +121,7 @@ async function main(): Promise<void> {
       : {}),
   });
   let render = () => view.renderer.render(view.scene, view.camera);
+  let adaptExposure = (_roofed: boolean, _dt: number): void => {};
   if (track) {
     view.scene.add(track.root);
     const lighting = await setupTrackLighting(
@@ -119,6 +132,7 @@ async function main(): Promise<void> {
       track.folder,
     );
     render = lighting.render;
+    adaptExposure = lighting.adapt;
   } else {
     view.scene.add(createMapView(sim.map));
   }
@@ -173,6 +187,7 @@ async function main(): Promise<void> {
         crew: police ? undefined : crewOf(i),
         weapons: weaponModels,
         police,
+        spotlight: i === PLAYER,
       },
     );
     view.scene.add(...bike.objects);
@@ -182,12 +197,23 @@ async function main(): Promise<void> {
   if (reference) bikes.forEach((b) => b.objects.forEach((o) => (o.visible = false)));
 
   const keyboard = new Keyboard();
+  const touch = useTouch ? new TouchControls() : undefined;
   const loop = new FixedStepLoop();
   const chase = new ChaseCamera(view.camera, (from, dir, max) =>
     sim.clearDistance(from, dir, max, CAMERA_WALL_RADIUS),
   );
   const hud = new Hud(hudRoot);
+  if (touch) hud.useTouchLabels();
   const raceHud = sim.race ? new RaceHud(hudRoot) : undefined;
+  const guide = track ? new RouteGuide(track.track) : undefined;
+  const minimap = track ? new Minimap(hudRoot, track.track) : undefined;
+  const signalsView = track ? new SignalsView(track.track, (m) => track.propModel(m)) : undefined;
+  if (signalsView) view.scene.add(signalsView.root);
+  if (import.meta.env.DEV) Object.assign(window, { guidance: { guide, minimap, signalsView, bikes } });
+  const mapDots: MapDot[] = [];
+  /** Frames since the bikes' headlights last checked for a roof overhead. */
+  let roofCheck = 0;
+  const lampAt = new Vector3();
   const results = new ResultsScreen(document.body, () => {
     // A fresh race on a new seed, keeping the other options.
     params.delete('seed');
@@ -207,16 +233,20 @@ async function main(): Promise<void> {
   let hitStop = 0;
   view.scene.add(fx.root);
   const fxAt = new Vector3();
-  if (import.meta.env.DEV) createTuningPanel(sim, PLAYER, playerModel.id);
+  // The tuning panel would cover the top of a phone screen; `?tuning` brings it back.
+  if (import.meta.env.DEV && (!useTouch || params.has('tuning'))) createTuningPanel(sim, PLAYER, playerModel.id);
 
   const inputs: InputCommand[] = Array.from({ length: sim.riderCount }, () => NEUTRAL_INPUT);
   let prev = sim.snapshot();
   let curr = sim.snapshot();
 
   let paused = false;
-  keyboard.setPauseHandler(() => {
+  const togglePause = (): void => {
     paused = !paused;
-  });
+    touch?.setPaused(paused);
+  };
+  keyboard.setPauseHandler(togglePause);
+  touch?.setPauseHandler(togglePause);
 
   let lastTime = performance.now();
   let fpsFrames = 0;
@@ -235,7 +265,7 @@ async function main(): Promise<void> {
         // After a fall the player walks back to the bike themselves; a stand-in bot walks on its own.
         sim.setWalkControl(PLAYER, !botDriven);
         if (botDriven) standIn.drive(inputs);
-        else inputs[PLAYER] = keyboard.sample();
+        else inputs[PLAYER] = touch ? mergeInputs(keyboard.sample(), touch.sample()) : keyboard.sample();
         sim.step(inputs);
         [prev, curr] = [curr, sim.snapshot(prev)];
       });
@@ -296,6 +326,7 @@ async function main(): Promise<void> {
       hud.pointToBike(bearing, Math.hypot(dx, dz));
     } else hud.pointToBike(null);
     const player = onFoot ?? bikes[PLAYER]!.root;
+    touch?.setMode(status.crashed ? 'walking' : 'riding', status.canLift);
     chase.update(
       player,
       status.forwardSpeed,
@@ -313,17 +344,38 @@ async function main(): Promise<void> {
     }
     if (track) {
       track.update(view.camera.position);
+      adaptExposure(track.roofAbove(view.camera.position, ROOF_REACH) < ROOF_REACH, frameSeconds);
+      // Headlights on under a roof; a few bikes are checked each frame.
+      for (let i = roofCheck % ROOF_CHECK_EVERY; i < bikes.length; i += ROOF_CHECK_EVERY) {
+        const b = bikes[i]!;
+        lampAt.copy(b.root.position).setY(b.root.position.y + 1);
+        b.setHeadlight(b.root.visible && track.roofAbove(lampAt, ROOF_REACH) < ROOF_REACH);
+      }
+      roofCheck++;
     } else {
       view.sun.position.copy(player.position).add(SUN_OFFSET);
       view.sun.target.position.copy(player.position);
     }
     agents.update(curr, view.camera.position.x, view.camera.position.z, paused ? 0 : frameSeconds);
     fx.update(paused ? 0 : frameSeconds, view.camera);
-    hud.update(status);
+    signalsView?.update(curr);
+    const bikeAt = bikes[PLAYER]!.root.position;
+    const guidance = guide?.update(bikeAt.x, bikeAt.y, bikeAt.z, status.forwardSpeed, paused ? 0 : frameSeconds);
+    hud.update(status, guidance);
+    if (minimap) {
+      view.camera.getWorldDirection(camForward);
+      mapDots.length = 0;
+      bikes.forEach((b, i) => {
+        if (i !== PLAYER && b.root.visible)
+          mapDots.push({ x: b.root.position.x, z: b.root.position.z, police: sim.isPolice(i) });
+      });
+      minimap.update(player.position.x, player.position.z, Math.atan2(-camForward.x, -camForward.z), mapDots, frameSeconds);
+    }
     if (sim.race) {
       raceHud?.update(sim.race, PLAYER, sim.racerCount);
       if (sim.race.phase === RACE_PHASE.OVER)
         results.show(sim.race.results(), PLAYER, riderName, (id) => (sim.isPolice(id) ? undefined : crewOf(id)));
+      touch?.setVisible(!results.visible);
     }
 
     render();
@@ -339,7 +391,9 @@ async function main(): Promise<void> {
           (track
             ? ` · ${track.track.name} · ${track.loadedChunks}/${track.track.render.chunks.length} chunks`
             : ''),
-        `W/S throttle/brake · A/D steer · Space swing · Enter nitro · Esc pause`,
+        touch
+          ? 'Left pad steer · GAS/BRAKE · SWING · NITRO · ❚❚ pause'
+          : `W/S throttle/brake · A/D steer · Space swing · Enter nitro · Esc pause`,
       ].join('\n');
     }
   });

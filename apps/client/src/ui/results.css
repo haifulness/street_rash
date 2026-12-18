@@ -1,6 +1,8 @@
 .results {
   position: fixed;
   inset: 0;
+  /* Above the on-screen touch controls. */
+  z-index: 6;
   display: grid;
   place-items: center;
   background: rgba(0, 0, 0, 0.55);
@@ -89,4 +91,39 @@
   font-weight: 800;
   letter-spacing: 0.04em;
   font-size: 0.85em;
+}
+
+/* Small screens (phones): the card fits the width, the table scrolls sideways, the card down. */
+@media (max-width: 600px), (max-height: 520px) {
+  .results {
+    padding: 8px;
+    box-sizing: border-box;
+  }
+  .results-card {
+    min-width: 0;
+    max-width: 100%;
+    max-height: calc(100dvh - 16px);
+    box-sizing: border-box;
+    padding: 14px;
+    overflow: auto;
+    touch-action: pan-x pan-y;
+    font-size: 13px;
+  }
+  .results h1 {
+    margin-bottom: 8px;
+    font-size: 20px;
+  }
+  .results th,
+  .results td {
+    padding: 3px 5px;
+    white-space: nowrap;
+  }
+  .results button {
+    width: 100%;
+    padding: 14px;
+    font-size: 17px;
+  }
+}
+.touch-mode .key-hint {
+  display: none;
 }

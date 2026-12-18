@@ -52,11 +52,13 @@ describe('ChaseCamera', () => {
       Math.abs(dir.x) > 0.99 ? Math.min(max, walls) : max,
     );
     chase.update(bikeAt(0, 0), 0, false, 1 / 60);
-    const eye = new Vector3(0, 1.9, 0);
-    expect(camera.position.distanceTo(eye)).toBeLessThan(3.8);
+    // Distance behind the rider; in the lane the camera also rides a little higher.
+    expect(camera.position.z).toBeLessThan(3.7);
+    const narrowHeight = camera.position.y;
     walls = Infinity;
     for (let i = 0; i < 300; i++) chase.update(bikeAt(0, 0), 0, false, 1 / 60);
-    expect(camera.position.distanceTo(eye)).toBeGreaterThan(5);
+    expect(camera.position.z).toBeGreaterThan(5);
+    expect(narrowHeight).toBeGreaterThan(camera.position.y + 0.3);
   });
 
   it('rises over the rider when backed against a wall, instead of ending up in their head', () => {

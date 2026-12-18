@@ -34,13 +34,13 @@ export function pickWeapon(root: HTMLElement, fallback: WeaponId): Promise<Weapo
         ${RACER_WEAPON_IDS.map(
           (id, i) => `
           <button class="garage-weapon" data-id="${id}" type="button">
-            <kbd>${i + 1}</kbd>
+            <kbd class="key-hint">${i + 1}</kbd>
             <strong>${id === 'hand' ? 'No weapon (kick)' : getWeapon(id).name}</strong>
             <span>${BLURB[id] ?? ''}</span>
           </button>`,
         ).join('')}
       </div>
-      <button class="garage-start" type="button">RACE · ENTER</button>
+      <button class="garage-start" type="button">RACE<span class="key-hint"> · ENTER</span></button>
     </div>`;
   root.append(el);
 

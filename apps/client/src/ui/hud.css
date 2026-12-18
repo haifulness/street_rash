@@ -196,3 +196,38 @@
 .race-countdown[data-go='true'] {
   color: #4ade80;
 }
+
+/* A fork coming up: which way the branch turns off. */
+.hud-hint {
+  position: fixed;
+  left: 50%;
+  top: 14%;
+  transform: translateX(-50%);
+  padding: 6px 20px;
+  border-radius: 8px;
+  background: rgba(10, 10, 14, 0.72);
+  border: 2px solid #fde68a;
+  white-space: nowrap;
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fde68a;
+  animation: hud-hint-in 0.25s ease-out;
+}
+.hud-hint:empty {
+  display: none;
+}
+@keyframes hud-hint-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px);
+  }
+}
+
+.hud-minimap {
+  position: fixed;
+  left: 24px;
+  bottom: 84px;
+  border-radius: 50%;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
+}

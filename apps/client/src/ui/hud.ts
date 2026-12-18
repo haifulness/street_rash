@@ -1,6 +1,7 @@
 import './hud.css';
 import { getWeapon } from '@street-rash/shared';
 import { MAX_HEALTH, RIDER_STATE, type RiderStatus } from '@street-rash/sim';
+import type { Guidance } from './route-guide';
 
 /** How long a flash message stays up, ms. */
 const FLASH_MS = 1400;
@@ -17,13 +18,17 @@ export class Hud {
   private readonly bikeArrow: HTMLElement;
   private readonly bikeArrowIcon: SVGElement;
   private readonly bikeDistance: HTMLElement;
+  private readonly hint: HTMLElement;
   private flashUntil = 0;
+  /** Button names for the on-screen touch controls instead of keys. */
+  private touch = false;
 
   constructor(root: HTMLElement) {
     root.innerHTML = `
       <div class="hud-speed"><span data-speed>0</span><small>km/h</small></div>
       <div class="hud-nitro"><div class="hud-nitro-fill" data-nitro></div><span data-nitro-label>NITRO</span></div>
       <div class="hud-notice" data-notice></div>
+      <div class="hud-hint" data-hint></div>
       <div class="hud-bike-arrow" data-bike-arrow hidden>
         <svg viewBox="-36 -36 72 72" data-bike-arrow-icon>
           <path d="M0 -32 L26 6 L9 6 L9 30 L-9 30 L-9 6 L-26 6 Z" fill="#ffd23f" stroke="#111" stroke-width="3" stroke-linejoin="round"/>
@@ -45,6 +50,7 @@ export class Hud {
     this.bikeArrow = query(root, '[data-bike-arrow]');
     this.bikeArrowIcon = root.querySelector<SVGElement>('[data-bike-arrow-icon]')!;
     this.bikeDistance = query(root, '[data-bike-distance]');
+    this.hint = query(root, '[data-hint]');
   }
 
   /**
@@ -58,6 +64,11 @@ export class Hud {
     this.bikeDistance.textContent = `${Math.round(distance)} m`;
   }
 
+  /** Name the on-screen touch buttons in prompts instead of keys. */
+  useTouchLabels(): void {
+    this.touch = true;
+  }
+
   /** Show a short message in the middle of the screen (hits, a broken bottle, a taken weapon). */
   flash(text: string): void {
     this.flashEl.textContent = text;
@@ -68,27 +79,36 @@ export class Hud {
     this.flashUntil = performance.now() + FLASH_MS;
   }
 
-  update(status: RiderStatus): void {
+  /** `guide` is what the route guide says about the way ahead, on a track. */
+  update(status: RiderStatus, guide?: Guidance): void {
     this.speed.textContent = Math.round(Math.abs(status.forwardSpeed) * 3.6).toString();
     const { phase, fraction } = status.nitro;
     this.nitroFill.style.width = `${Math.round(fraction * 100)}%`;
     this.nitroFill.dataset.phase = phase;
     this.nitroLabel.textContent =
-      phase === 'ready' ? 'NITRO · ENTER' : phase === 'active' ? 'BOOST' : 'RECHARGING';
+      phase === 'ready' ? (this.touch ? 'NITRO' : 'NITRO · ENTER') : phase === 'active' ? 'BOOST' : 'RECHARGING';
     this.notice.textContent = status.crashed
       ? status.canLift
-        ? 'SPACE · LIFT YOUR BIKE'
+        ? this.touch
+          ? 'TAP LIFT · YOUR BIKE'
+          : 'SPACE · LIFT YOUR BIKE'
         : status.riderState === RIDER_STATE.WALKING
-          ? 'RUN TO YOUR BIKE · WASD'
+          ? this.touch
+            ? 'RUN TO YOUR BIKE'
+            : 'RUN TO YOUR BIKE · WASD'
           : 'GET BACK ON'
       : status.race?.wrongWay
         ? 'WRONG WAY'
-        : '';
+        : guide?.offRoute
+          ? 'WRONG WAY · BACK TO THE ROUTE'
+          : '';
+    const hint = (!status.crashed && guide?.hint) || '';
+    if (this.hint.textContent !== hint) this.hint.textContent = hint;
     const health = Math.round((status.health / MAX_HEALTH) * 100);
     this.healthFill.style.width = `${health}%`;
     this.healthFill.dataset.low = String(health <= 30);
     const w = getWeapon(status.weapon);
-    this.weapon.textContent = `${w.name.toUpperCase()} · SPACE`;
+    this.weapon.textContent = this.touch ? w.name.toUpperCase() : `${w.name.toUpperCase()} · SPACE`;
     this.weapon.dataset.ready = String(status.swingReady);
     if (performance.now() > this.flashUntil) this.flashEl.classList.remove('show');
   }
