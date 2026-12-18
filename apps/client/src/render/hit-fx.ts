@@ -103,7 +103,7 @@ export class HitFx {
   }
 
   hit(at: Vector3, damage: number): void {
-    this.sparks.emit(at, Math.round(8 + damage * 0.6), 4 + damage * 0.08, 0.45, 1.2);
+    this.sparks.emit(at, Math.round(16 + damage), 6 + damage * 0.12, 0.55, 1.6);
   }
 
   /** Shake the camera; `amount` in metres, it settles in about half a second. */

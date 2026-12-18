@@ -53,7 +53,7 @@ street_rash/
 ├── packages/
 │   ├── sim/               # Pure game simulation: physics, bikes, combat, AI, race rules (no DOM, no Three.js)
 │   ├── shared/            # Types, stat tables, bike/weapon/upgrade catalogs, constants, zod schemas
-│   └── track-format/      # Track metadata schema + loader (checkpoints, racing line, spawns, ambient zones)
+│   └── track-format/      # Track metadata schema + loader (checkpoints, racing line, spawns, ambient zones, street network)
 ├── assets/
 │   ├── blender/           # .blend sources (bikes/, riders/, weapons/, props/, tracks/)
 │   ├── references/        # Reference boards + SOURCES.md (photo links & licenses, not redistributed)
@@ -113,7 +113,7 @@ Arcade-feel, not a simulator. One **dynamic rigid body** per bike (capsule/box c
 
 - **Suspension:** per-wheel spring-damper force from raycast hit distance — gives speed-bump kicks and airtime naturally.
 - **Drive/brake:** force along the bike's forward vector at the rear contact, capped by `topSpeed`; drag + rolling resistance.
-- **Steering:** yaw torque scaled by speed and `handling`; visual **lean** is computed (target lean ∝ steer × speed) and applied to the render model and rider pose, not to the physics body — keeps the bike from falling over.
+- **Steering:** yaw torque scaled by speed and `handling`; visual **lean** is computed (70% of the angle that balances the turn, capped at 30°, rolling in more slowly on heavier bikes) and applied to the render model and rider pose, not to the physics body — keeps the bike from falling over, and keeps heavy street bikes from lying over on their side.
 - **Upright stabilisation:** angular constraint (lock X/Z rotation with soft spring) while riding; released on knockdown so the rider ragdolls/tumbles.
 - **Grip:** lateral velocity damping scaled by tire grip; surfaces (asphalt, cobble, dirt) tagged on colliders modify grip.
 - **Nitro (Enter):** while active, +thrust and +top speed for `nitroDuration`; then `nitroCooldown` starts. Values come from stats.
@@ -125,18 +125,21 @@ Arcade-feel, not a simulator. One **dynamic rigid body** per bike (capsule/box c
 
 All weapons share one shape class (a held, one-handed club-like object) so a single swing animation and hitbox fit all of them.
 
-| Weapon | Reach | Damage | Hits to knock off | Swing time | Cooldown |
+Every weapon fights the same, so the pick is style only: no weapon has an advantage, and neither does kicking. The reach is what a kick can really reach: the hit zone runs from 0.3 m to 1.24 m out from the bike's centre line, which is where the boot lands with the rider hanging off the seat, and where a weapon's tip lands with the arm at full stretch, since every weapon model ends 0.55 m from the fist (`TIP` in `assets/blender/generators/weapons.py`; the simulated chain is 0.55 m too).
+
+| Weapon | Reach (hit zone width) | Damage | Hits to knock off | Swing time | Cooldown |
 |---|---|---|---|---|---|
-| Bare hand | 1.0 m | 20 | 5 | 0.35 s | 0.3 s |
-| Glass bottle | 1.25 m | 25 | 4 | 0.4 s | 0.4 s |
-| Bat | 1.7 m | 34 | 3 | 0.59 s | 0.75 s |
-| (later) pipe, rolled newspaper, baguette, etc. | data-driven | | | | |
+| No weapon: kick | 0.94 m | 25 | 4 | 0.47 s | 0.5 s |
+| Rolled newspaper, glass bottle, tennis racket, metal chain, bat | 0.94 m | 25 | 4 | 0.47 s | 0.5 s |
+| Police baton (police only) | 0.94 m | 25 | 4 | 0.47 s | 0.5 s |
 
 Weapons never wear out or break.
 
+**How a blow feels.** Swings are flat and wide: the arm goes out at shoulder height, cocked back behind with the torso coiled, sweeps round at full stretch (the wrist turned so the weapon lies level and leads) and follows through to the front. A chain is not rigid: the client simulates its links hanging from the fist (`render/chain-rope.ts`), so it trails, whips and drapes; kicks chamber the knee high and stamp out straight. A hit shoves the victim sideways (`WeaponDef.shove`, 2.2–4 m/s), rocks their bike away from the blow (a visual recoil spring in `BikeView.knock`), throws sparks, shakes the camera, and, when the player is the striker or the victim, freezes the riders' animation for about 0.06–0.1 s (hit-stop, client only).
+
 Weapon definitions live in `packages/shared/src/catalog/weapons.ts` (values above are the current tuning; swing time is wind-up + active + follow-through); adding a weapon is data + a Blender model.
 
-**Getting a weapon (loadout + steal).** Each rider starts with a weapon chosen before the race: the player's comes from the garage (for now the `?weapon=` URL parameter, default bottle), and bots get one picked from the race seed until the garage gives them loadouts. When a weapon hit knocks a rider down, the attacker takes the victim's weapon if it ranks higher (bare hand < bottle < bat) and the victim gets the attacker's in exchange. There are no pickups on the track.
+**Getting a weapon (loadout + steal).** Each rider starts with a weapon chosen before the race: the player picks theirs in the garage screen shown while the race loads (no weapon, newspaper, bottle, racket, chain or bat; `apps/client/src/ui/garage.ts`; `?weapon=` skips it), and bots get one picked from the race seed. A rider with no weapon kicks out sideways instead of swinging (`WeaponDef.move`, the rider's `kick_L`/`kick_R` clips). When a weapon hit knocks a rider down, the attacker takes the victim's weapon if it ranks higher (no weapon < newspaper < bottle < racket < chain < baton < bat; a trophy only, since all fight the same) and the victim gets the attacker's in exchange. There are no pickups on the track.
 
 ### 6.2 Swing side rule
 
@@ -158,8 +161,9 @@ As built: `packages/sim/src/combat/{target-side,swing,combat}.ts`. The snapshot 
   - **Big things hit fast.** Walls, poles, trees, stalls, parked scooters, cars, scooters, trucks, cows and other riding bikes all count. The rider falls only when the bike loses more than `crashSpeedLoss` in one step: 9–13 m/s (about 32–47 km/h), tougher bikes higher. Slower, the bike just stops.
   - **Tipping right over**, which is rare.
   - **Small things never throw the rider.** Pedestrians, joggers, dogs, street tables and riders on foot (getting up or walking back to their bike) go down instead. The bike rides through, keeps 80% of its speed and hops up a little (0.12 × speed, at most 2.5 m/s).
+  - **They get back up.** A knocked-over walker, jogger, dog or cow is down for 3 s: it topples over, lies still, then pushes itself back up (`AGENT.KNOCKED` gives the client how far through it is) and carries on.
   - **How it's built.** Small agents and tables are sensors, which wheel and walking queries ignore. Tables are `knockable` boxes in `track.json` (`packages/sim/src/props.ts`); a knocked one lies on its side in the client for the rest of the race. Events: `propKnocked`, `riderTrampled`.
-- **Knockdown** (from crash or health ≤ 0) never ends the race. The rider and the bike come apart: the bike tumbles under physics; the rider (a separate human model) is thrown clear, slides to a stop, lies still for a moment, gets up, walks to wherever the bike came to rest, stands it up facing the race direction and climbs back on, about 4–6 s in all. Everyone else keeps racing meanwhile. Only a bike that has left the course (more than 30 m from the last good riding spot, or fallen through the world) is brought back to that spot. As built: `packages/sim/src/bike/recovery.ts` (deterministic; the rider's state, progress, position and heading are in the snapshot as `SNAPSHOT.RIDER_*`) and `apps/client/src/render/rider-view.ts`. A weapon hit that takes the last health knocks the rider down the same way (crash cause `hit`). Riders get back on with full health.
+- **Knockdown** (from crash or health ≤ 0) never ends the race. The rider and the bike come apart: the bike tumbles under physics; the rider (a separate human model) is thrown clear (the bail clip, then sliding on the side with a little rocking, never rolling over), slides to a stop, lies still for a moment and gets up. Bots then walk to wherever the bike came to rest, stand it up facing the race direction and climb back on, about 4–6 s in all. The player runs back themselves (`Sim.setWalkControl`: W runs at 5.5 m/s, S steps back, A/D turn; the camera follows them on foot and a HUD arrow points to the bike with its distance), so they can dodge traffic, and press Space within 2 m of the bike to stand it up (`RiderStatus.canLift`). Everyone else keeps racing meanwhile. Only a bike that has left the course (more than 30 m from the last good riding spot, fallen through the world, or come to rest inside a building) is brought back to that spot. A riderless bike uses full CCD while it tumbles, so it does not pass through walls. As built: `packages/sim/src/bike/recovery.ts` (deterministic; the rider's state, progress, position and heading are in the snapshot as `SNAPSHOT.RIDER_*`) and `apps/client/src/render/rider-view.ts`. A weapon hit that takes the last health knocks the rider down the same way (crash cause `hit`). Riders get back on with full health.
 - Weapons change hands on a knockdown only as §6.1 says; nothing is dropped on the road.
 
 ### 6.4 Ambient creatures and people
@@ -201,6 +205,15 @@ Pedestrians, joggers, dogs and cows are **obstacles, not targets**. They react (
 
 The client shows position, lap, clock, the countdown, a wrong-way notice and a results table with the payout preview (`racePayout` in `packages/shared`). After the player finishes, a stand-in bot rides for them. In dev, `?autopilot` lets a bot ride for the player all race, and `?laps=N` changes the lap count.
 
+### 7.2 Police
+
+**As built (`packages/sim/src/police/police.ts`):** a race can have police bikes (`SimOptions.police`; the client runs 2 on a Striker 900 tuned 12% faster). They are extra riders after the racers, driven by the sim itself, and never appear in standings or results.
+- **Off duty** a police bike is parked: its body is disabled far below the course and the snapshot marks it not `PRESENT`, so the client hides it and bots ignore it.
+- **Patrols.** The first arrives 30 s after the start, then each slot comes back 35–70 s after its last cop left. A cop arrives 45 m behind a racer picked from the seed, in a clear lane, a little faster than its target, with a baton and full health.
+- **Hunting** (30–45 s). The bot AI rides it in hunt mode: it ignores its target as traffic, fires nitro while more than 8 m behind, lines up just inside baton reach and swings only at its target. If the target goes down or finishes, it switches to the nearest racer within 50 m, or leaves.
+- **Leaving.** It rolls at 7 m/s along the road edge and is parked again once every racer is 70 m away (or after 25 s). Riders can fight back: knocking a cop down can win its baton.
+- **Events.** `policeArrived`, `policeTarget`, `policeLeaving`, `policeGone`. The HUD shows "POLICE!" when one comes for the player. Police bikes are white with a flashing red and blue light bar; their riders wear the police outfit.
+
 ## 8. Ambient World ("living street")
 
 - **Traffic:** cars, scooters, tuk-tuks, trucks on lane splines (both directions), kinematic; pooled.
@@ -231,6 +244,10 @@ With 184 agents on Old Quarter Run, a sim tick costs ≈ 0.2 ms for one rider an
 - **Bikes:** original designs from real-world classes ([bike-design.md](bike-design.md)).
 - **Streets:** modular kits per track (façade modules, sidewalks, kerbs, road pieces) textured with **trim sheets** and tiling PBR materials, then made specific with **decals** (grime, cracks, puddles, oil stains, posters, shop signs in fictional names) and vertex-painted blending (dust, wetness).
 - **People:** MPFB2 base humans with varied body types, clothing per region, shared skeleton; riders, pedestrians and joggers share one rig.
+- **Riders:** heavy-set, muscular street racers in full-face helmets (smoked visor, centre stripe, vents, spoiler). Six street styles, one model each (`riders/rider_<style>.glb`, same skeleton and clips): leather jacket and jeans, open vest over a bare chest with a belt and chain, blazer over a shirt, track suit, shirtless with jeans, and tee with jeans. Clothing stands off the body and is smoothed, so it reads as fabric rather than paint; untucked tops and jackets hang over the seat, and the trousers' seat is filled in. Each style has a few colour palettes (`outfits` extra, tinting the `M_<slot>` materials). Police ride `rider_police.glb`: a navy race suit with hi-vis stripes and armour.
+- **Crews:** each racer rides for a street crew (`apps/client/src/render/crews.ts`: Phantom 13, Black Cobras, Night Wings, Bone Yard, Steel Daggers, Hell Hounds, Thunder Kings, Iron Claws), with a club badge drawn in the browser: the crew name round a coloured ring, an emblem in the middle. It sits on the rider's back (a patch on clothes, the emblem as a tattoo on bare skin), on both sides of the helmet (`M_crew_*` decal meshes the rider generator UV-maps for the client to texture) and on both sides of the bike's tank (decals projected onto the paint), and the results table lists each rider's crew. Police wear no badge.
+- **Streets:** the Old Quarter street is 12 m kerb to kerb, three 4 m lanes; traffic keeps to the outer lanes, one each way (4 m from the centre line), leaving the middle lane for racers to pass, so the pack stays close enough to fight. 3 m sidewalks.
+- **Street furniture:** traffic lights on gantries before every crossing (red lit, with a countdown), road signs (speed limit, no entry, give way, no parking, no horn), blue street-name plates, street lamps, green wheeled bins and small roadside shrines. Built in `assets/blender/generators/facade.py`, placed by `TrackBuilder.street_furniture`; all instanced props with collision boxes.
 - **Animals:** dogs and cows modelled and rigged in Blender with small hand-keyed sets (idle, walk, trot/run, flee, flinch).
 - **Vehicles:** cars, trucks, tuk-tuks, buses as realistic but original models (no real brand logos).
 - **Light:** each track has one time of day (e.g. Old Quarter late afternoon), baked lightmaps for static geometry, a matching HDRI, and a real-time sun for moving objects.
@@ -270,6 +287,30 @@ Budgets: ≤ 800 draw calls on High (WebGPU), ≤ 400 on Low; `InstancedMesh`/`B
 - Bikes: separate nodes for `wheel_F`, `wheel_R`, `fork`, `handlebar`, `swingarm`, plus `socket_rider` / `socket_weapon_L/R` empties; wheel node positions give wheelbase and wheel radius to the physics; per-component meshes so visual upgrades can swap parts (`exhaust_L0..L3`, `tyre_L0..L3`, …). Full list in [bike-design.md §5](bike-design.md).
 - `assets/scripts/export_all.py` (Blender headless) → `.glb`; `pnpm assets:build` runs `gltf-transform` (dedup, meshopt, KTX2) → `apps/client/public/assets/`.
 - `packages/track-format` parses `extras` into a typed `TrackMeta` validated with zod at load time.
+- **Street network (format version 2).** A track has one closed **main route** (`centerline`): laps, gates, the grid and positions are measured along it. On top of it, `track.json` can list **branches** (other ways round part of the route: a fork, an alley, a cut across a square), each with its own points, half-width, racing line and the main-route distances `from`/`to` where it leaves and rejoins; **side streets** that don't rejoin (scenery and cross traffic); **junctions** (with an optional traffic-light cycle); and open **lanes** that chain into each other through junctions with `next`. Version 1 files still load, as a network with only the main route.
+- **Where a rider is: `RouteNetwork.locate`** (`packages/track-format/src/route.ts`) gives the path a point is on, the distance along it, and the equivalent main-route distance: on a branch it runs evenly from `from` to `to`, so a lap measures the same whichever way you go. It is height-aware: only road within 2.5 m of the point's height counts, so a rider under a bridge is never measured as on it. And it remembers: given the rider's last position, it looks 40 m either way along the same path and keeps the rider there until they cross its kerb onto another road, go well past the kerb, or ride off a branch's end, so nobody flickers between paths at a fork. On the Old Quarter it costs about 1.5 µs a rider on the road (12 µs off it).
+- **Racing on the network.**
+  - **Race** (`packages/sim/src/race/race.ts`): positions and laps use each rider's main-route distance from `locate`. A gate counts only for riders within 2.5 m of its height. The track format rejects a gate on a stretch a branch skips.
+  - **Resets:** a stuck or wrong-way rider on a branch is put back along that branch. A rider down a side street is never "wrong way" (it isn't part of the course); one who stays there makes no progress, and the stuck rule puts them back on the route at the junction.
+  - **Bots** (`packages/sim/src/ai/route-choice.ts`): each bot follows its own closed line, the racing line with the racing line of every branch it chose spliced in. Between 90 and 25 m before a fork, while both lines still run together, a racer decides: a plain alternative street is a coin toss; bolder, sharper riders favour alleys and cut-throughs. A hunting cop goes the way its target went. Bots find themselves on their line near where they were and at their height, so a figure-8 crossing doesn't confuse them.
+- **Traffic lights** (`packages/sim/src/ambient/signals.ts`): a fixed cycle from the tick (green, amber, all-red; then the other way), so races replay exactly. At each junction the first road listed is one group and every other road the other. The snapshot carries two colours per junction (`SimSnapshot.signals`) for the client to light the lamps.
+  - Cars stop at a line 1.5 m short of the road they cross, on red or on an amber they can stop for.
+  - Racers are never made to stop: the danger of running a red is the cross traffic.
+- **Building the network** (`assets/blender/generators/network.py`, `ground.py`, `track.py`):
+  - Streets are laid out as centre lines with widths. Junctions are found where they cross or end on one another.
+  - The ground of every street, the plazas and the rounded junction corners is one constrained triangulation, where road wins over plaza, sidewalk and shoulder. Kerbs are the edges where sidewalk meets the rest.
+  - Shophouses follow the outline of the paved area, so none can stand on a street.
+  - Render chunks are 140 m squares of the map.
+  - **Plazas** (`plazas` in `track.json`, an outline each): a quarter of the pedestrians stroll about inside them.
+  - `check-tracks` fails a track with a building on a road.
+  - **Raised and sunk roads:**
+    - A street's height follows smooth ramps: the grade eases in over 35 m, holds at 7% and eases out, changing by no more than 2% per 10 m.
+    - The overpass carries the route 6.5 m over its own earlier stretch, on a deck with piers.
+    - The underpass takes it 6 m under a cross street, through a tiled tunnel whose roof is that street.
+    - Walls, parapets, the deck and the tunnel ceiling all have collision.
+    - `check-tracks` fails a track whose race line climbs too steeply or bends too sharply in height, or where a rider on a bridge and one under it can't be told apart.
+- **Road collision:** trimeshes are built with Rapier's internal-edge fix. Without it, a fast bike catches the edges between road triangles and stops dead.
+- **Lanes through junctions:** an open lane hands its cars to one of its `next` lanes, at the point where that lane passes, which also covers joining a roundabout midway. A car about to join gives way to traffic on that lane less than 1.2 s plus a car's length away, and sees the car ahead on it. Walkers already turn round at the ends of open sidewalks.
 
 ## 10. Progression & Economy
 

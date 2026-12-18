@@ -1,9 +1,24 @@
 import { getWeapon, NEUTRAL_INPUT, type InputCommand } from '@street-rash/shared';
-import { Path, type TrackMeta } from '@street-rash/track-format';
+import {
+  MAIN_ROUTE,
+  MAX_RISE,
+  RouteNetwork,
+  type Path,
+  type Projection,
+  type RoutePosition,
+  type TrackMeta,
+} from '@street-rash/track-format';
 import { AGENT, AGENT_STRIDE, KIND } from '../ambient/kinds';
 import { Rng } from '../rng';
 import { SNAPSHOT, SNAPSHOT_STRIDE, type Sim, type SimSnapshot } from '../world';
-import { personalityFor, rubberBand, type Difficulty, type Personality } from './personalities';
+import {
+  personalityFor,
+  POLICE_PERSONALITY,
+  rubberBand,
+  type Difficulty,
+  type Personality,
+} from './personalities';
+import { BotLines, EDGE_STEP, takesBranch, within, type BotLine } from './route-choice';
 
 /** Lateral offsets a bot considers when something is in the way, relative to its own line. */
 const OFFSETS = [0, -1.5, 1.5, -3, 3, -4.5, 4.5, -6, 6];
@@ -11,8 +26,6 @@ const OFFSETS = [0, -1.5, 1.5, -3, 3, -4.5, 4.5, -6, 6];
 const KERB_MARGIN = 0.9;
 /** Speed a bot plans to pass things at even when slow or stopped, m/s: so a stopped car still blocks. */
 const PLAN_SPEED = 5;
-/** Spacing of the racing-line samples of where the road edges are, metres. */
-const EDGE_STEP = 2;
 /** Clearance kept around obstacles, metres (on top of their half width and the bike's). */
 const CLEARANCE = 0.7;
 const BIKE_HALF_WIDTH = 0.4;
@@ -35,6 +48,10 @@ const HORIZON_SEC = 2.2;
 const BUMP_SPEED = 15;
 /** How quickly the chosen offset moves, metres per second. */
 const OFFSET_RATE = 2.5;
+/** How far along its line from where it was a bot looks for itself first, metres either way. */
+const TRACK_WINDOW = 40;
+/** Further than this from its line, a bot looks along all of it (after a reset, say), metres. */
+const LOST_DISTANCE = 15;
 
 interface Obstacle {
   /** Free road between the bot's nose and the obstacle, along the course, metres (negative: overlapping). */
@@ -51,6 +68,20 @@ interface Obstacle {
   vehicle: boolean;
 }
 
+/** A leaving police bike rolls along at this speed, m/s, at the road edge. */
+const LEAVE_SPEED = 7;
+/** A hunting cop fires nitro when its target is at least this far ahead, metres. */
+const HUNT_NITRO_GAP = 8;
+/** A hunting cop lines up beside its target from this far back, metres. */
+const HUNT_LINE_UP = 25;
+
+/**
+ * What a bot is doing. Racers race; a police bike hunts one racer, then leaves; parked bikes do
+ * nothing.
+ */
+export type BotMode =
+  { kind: 'race' } | { kind: 'hunt'; target: number } | { kind: 'leave' } | { kind: 'off' };
+
 /** How fast a bot can move across the road at `speed`, metres per second. */
 const lateralRate = (speed: number): number => Math.max(OFFSET_RATE, speed * 0.3);
 
@@ -61,7 +92,17 @@ interface BotState {
   lineOffset: number;
   /** Current offset, moving toward the chosen one. */
   offset: number;
+  /** The branches it is taking this lap (a mask of fork bits), and the line through them. */
+  taken: number;
+  line: BotLine;
+  /** Distance along `line` where it was last tick; NaN when it has to look along all of it. */
+  s: number;
+  /** Where it is on the street network. */
+  pos: RoutePosition | null;
+  /** Per fork: already decided on this approach to it. */
+  decided: boolean[];
   rng: Rng;
+  mode: BotMode;
   /** Last decision, for dev overlays and tuning. */
   debug: BotDebug;
 }
@@ -80,8 +121,10 @@ export interface BotDebug {
 export interface BotOptions {
   /** Riders driven by bots. */
   riders: readonly number[];
-  /** The rider bots measure themselves against for rubber-banding (the player). */
-  player: number;
+  /** The rider bots measure themselves against for rubber-banding (the player); none for police. */
+  player?: number;
+  /** These bots ride police bikes: one police personality, and they start parked. */
+  police?: boolean;
   difficulty?: Difficulty;
   seed: number;
 }
@@ -90,16 +133,17 @@ export interface BotOptions {
  * Bot riders. Each tick they read the sim and produce an `InputCommand` per bot, exactly like the
  * player's keyboard: no special physics. They follow the racing line by pure pursuit at their own
  * offset, pick a speed from the bends and bumps ahead, swerve or slow for traffic, animals and other
- * riders, swing at riders alongside and fire nitro on straights. Deterministic from the seed.
+ * riders, swing at riders alongside and fire nitro on straights. Before each fork in the street
+ * network a racing bot picks a way (bolder, sharper bots favour shortcuts) and follows a line through
+ * it; a hunting cop goes the way its target went. Deterministic from the seed.
  */
 export class Bots {
-  private readonly line: Path;
-  private readonly bumps: number[];
-  /** Racing line's distance right of the road centre, sampled every EDGE_STEP metres. */
-  private readonly lineFromCentre: Float32Array;
-  private readonly roadHalf: number;
+  private readonly network: RouteNetwork;
+  private readonly lines: BotLines;
+  /** The line of the bot deciding now. */
+  private cur: BotLine;
   private readonly bots: BotState[];
-  private readonly player: number;
+  private readonly player: number | undefined;
   private readonly rubber: number;
   private snap: SimSnapshot | undefined;
   private readonly obstacles: Obstacle[] = [];
@@ -110,15 +154,9 @@ export class Bots {
     options: BotOptions,
   ) {
     const difficulty = options.difficulty ?? 'normal';
-    this.line = new Path(track.racingLine, true);
-    this.bumps = track.bumps.map((b) => this.line.project(b.position[0], b.position[2]).s);
-    const centre = new Path(track.centerline, true);
-    this.lineFromCentre = new Float32Array(Math.ceil(this.line.length / EDGE_STEP));
-    for (let k = 0; k < this.lineFromCentre.length; k++) {
-      const p = this.line.pointAt(k * EDGE_STEP);
-      this.lineFromCentre[k] = centre.project(p.x, p.z).lateral;
-    }
-    this.roadHalf = (track.roadHalfWidth ?? 4) - KERB_MARGIN;
+    this.network = new RouteNetwork(track);
+    this.lines = new BotLines(this.network, track);
+    this.cur = this.lines.line(0);
     this.player = options.player;
     this.rubber = rubberBand(difficulty);
     const rng = new Rng((options.seed ^ 0x5eed_b075) >>> 0);
@@ -126,10 +164,16 @@ export class Bots {
       const lineOffset = rng.range(-1, 1);
       return {
         riderId,
-        personality: personalityFor(i, difficulty),
+        personality: options.police ? POLICE_PERSONALITY : personalityFor(i, difficulty),
         lineOffset,
         offset: lineOffset,
+        taken: 0,
+        line: this.cur,
+        s: NaN,
+        pos: null,
+        decided: this.lines.forks.map(() => false),
         rng: new Rng(Math.floor(rng.next() * 2 ** 32)),
+        mode: options.police ? { kind: 'off' as const } : { kind: 'race' as const },
         debug: { target: 0, offset: lineOffset, blocked: false, attacking: false },
       };
     });
@@ -143,6 +187,12 @@ export class Bots {
     return this.bots.find((b) => b.riderId === riderId)?.personality;
   }
 
+  /** Change what a bot is doing (police: hunt a racer, leave, park). */
+  setMode(riderId: number, mode: BotMode): void {
+    const bot = this.bots.find((b) => b.riderId === riderId);
+    if (bot) bot.mode = mode;
+  }
+
   /** Fill `inputs[riderId]` for every bot. Call once per tick before `sim.step(inputs)`. */
   drive(inputs: InputCommand[]): void {
     this.snap = this.sim.snapshot(this.snap);
@@ -151,6 +201,8 @@ export class Bots {
 
   private decide(bot: BotState, snap: SimSnapshot): InputCommand {
     const i = bot.riderId;
+    const mode = bot.mode;
+    if (mode.kind === 'off') return NEUTRAL_INPUT;
     const status = this.sim.riderStatus(i);
     if (status.crashed || this.sim.race?.started === false) return NEUTRAL_INPUT;
     const stats = this.sim.stats(i);
@@ -158,16 +210,19 @@ export class Bots {
     const r = snap.riders;
     const o = i * SNAPSHOT_STRIDE;
     const x = r[o + SNAPSHOT.POS]!;
+    const y = r[o + SNAPSHOT.POS + 1]!;
     const z = r[o + SNAPSHOT.POS + 2]!;
     const speed = r[o + SNAPSHOT.SPEED]!;
     const heading = headingOf(r, o);
-    const here = this.line.project(x, z);
+    this.chooseWay(bot, x, y, z, snap);
+    this.cur = bot.line;
+    const here = this.locate(bot, x, y, z);
 
     // Mild rubber-banding: a little bolder behind the player, a little more careful ahead. It moves
     // how hard the bot corners and brakes, never past what the bike can do.
     const race = this.sim.race;
     let skill = p.skill;
-    if (race && i !== this.player) {
+    if (race && mode.kind === 'race' && this.player !== undefined && i !== this.player) {
       const gap = race.progress(this.player) - race.progress(i);
       skill = clamp(skill + this.rubber * 2 * clamp(gap / 150, -1, 1), 0.3, 1);
     }
@@ -178,23 +233,59 @@ export class Bots {
     const lateralGrip = stats.grip * (0.45 + 0.3 * skill) * Math.max(0.6, 1 - 0.08 * offLine);
     const decel = stats.brakeDecel * (0.5 + 0.3 * skill);
     let target = this.cornerSpeed(here.s, speed, lateralGrip, decel, stats.topSpeed);
-    for (const b of this.bumps) {
+    for (const b of this.cur.bumps) {
       const d = this.line.delta(here.s, b);
       if (d < -2 || d > 40) continue;
       const over = BUMP_SPEED * (0.7 + 0.3 * skill);
       target = Math.min(target, Math.sqrt(over * over + 2 * decel * Math.max(0, d - 3)));
     }
 
+    // A hunting cop catches up flat out, then holds station beside its target; a leaving one rolls
+    // along at the road edge.
+    let hunted: { ahead: number; lateral: number } | null = null;
+    if (mode.kind === 'hunt') {
+      const to = mode.target * SNAPSHOT_STRIDE;
+      const t = this.onLine(
+        r[to + SNAPSHOT.POS]!,
+        r[to + SNAPSHOT.POS + 1]!,
+        r[to + SNAPSHOT.POS + 2]!,
+      );
+      hunted = { ahead: this.line.delta(here.s, t.s), lateral: t.lateral };
+      // Close in on the target, then hold level with it.
+      if (hunted.ahead < 6)
+        target = Math.min(
+          target,
+          Math.max(0, r[to + SNAPSHOT.SPEED]! + clamp(hunted.ahead * 1.5, -4, 3)),
+        );
+    } else if (mode.kind === 'leave') {
+      target = Math.min(target, LEAVE_SPEED);
+    }
+
     // Things in the way: the nearest clear offset, else brake to stop short of the blocker.
-    this.gather(i, x, z, here.s, here.lateral, speed, snap);
+    // A cop doesn't queue behind the racer it hunts: it rides up beside it (huntOffset).
+    this.gather(
+      i,
+      x,
+      z,
+      here.s,
+      here.lateral,
+      speed,
+      snap,
+      mode.kind === 'hunt' ? mode.target : -1,
+    );
     const choice = this.chooseOffset(bot, speed, here.s, here.lateral, decel, target);
     if (choice.blockedSpeed !== null) target = Math.min(target, choice.blockedSpeed);
     const reach = getWeapon(status.weapon).reach;
     // Only go after a rider when nothing else is in the way.
+    const [lo, hi] = this.offsetRange(here.s);
     const attack =
-      choice.blockedSpeed === null
-        ? this.attackOffset(bot, i, reach, here.s, here.lateral, x, z, snap)
-        : null;
+      choice.blockedSpeed !== null
+        ? null
+        : mode.kind === 'leave'
+          ? hi - 0.5
+          : hunted
+            ? this.huntOffset(hunted, here.lateral, reach, lo, hi)
+            : this.attackOffset(bot, i, reach, here.s, here.lateral, x, z, snap);
     const want = attack ?? choice.offset;
     const step = lateralRate(speed) / 60;
     bot.offset += Math.max(-step, Math.min(step, want - bot.offset));
@@ -219,12 +310,27 @@ export class Bots {
       throttle,
       brake,
       steer,
-      swing: status.swingReady && this.wantsSwing(bot, i, reach, x, z, heading, snap),
+      swing:
+        status.swingReady &&
+        mode.kind !== 'leave' &&
+        this.wantsSwing(
+          bot,
+          i,
+          reach,
+          x,
+          z,
+          heading,
+          snap,
+          mode.kind === 'hunt' ? mode.target : null,
+        ),
       nitro:
         status.nitro.phase === 'ready' &&
         brake === 0 &&
-        this.straightAhead(here.s, 120) &&
-        bot.rng.next() < p.nitroHabit * 0.02,
+        (hunted
+          ? hunted.ahead > HUNT_NITRO_GAP
+          : mode.kind === 'race' &&
+            this.straightAhead(here.s, 120) &&
+            bot.rng.next() < p.nitroHabit * 0.02),
     };
   }
 
@@ -249,7 +355,8 @@ export class Bots {
       const tx = tp.x + Math.cos(ty) * o;
       const tz = tp.z - Math.sin(ty) * o;
       if (d <= MIN_LOOK) return [tx, tz];
-      const mid = this.line.project((x + tx) / 2, (z + tz) / 2);
+      // Only near the bot, or on a figure-8 the line crossing overhead would match too.
+      const mid = this.line.project3((x + tx) / 2, 0, (z + tz) / 2, { from: s - 5, to: ts + 5 });
       const [mlo, mhi] = this.offsetRange(mid.s);
       if (mid.lateral >= mlo && mid.lateral <= mhi) return [tx, tz];
     }
@@ -257,12 +364,79 @@ export class Bots {
 
   /** Offsets from the racing line at `s` that keep the bike on the road. */
   private edgeIndex(s: number): number {
-    return Math.floor(this.line.wrap(s) / EDGE_STEP) % this.lineFromCentre.length;
+    return Math.floor(this.line.wrap(s) / EDGE_STEP) % this.cur.fromCentre.length;
   }
 
   private offsetRange(s: number): [number, number] {
-    const fromCentre = this.lineFromCentre[this.edgeIndex(s)]!;
-    return [-this.roadHalf - fromCentre, this.roadHalf - fromCentre];
+    const k = this.edgeIndex(s);
+    const fromCentre = this.cur.fromCentre[k]!;
+    const half = this.cur.halfWidth[k]! - KERB_MARGIN;
+    return [-half - fromCentre, half - fromCentre];
+  }
+
+  /** The line of the bot deciding now. */
+  private get line(): Path {
+    return this.cur.path;
+  }
+
+  /**
+   * Before each fork, pick a way and switch to the line through it while the two lines still run
+   * together. A racer goes by its personality, a hunting cop the way its target went, any other
+   * police bike stays on the route. Each fork is decided once per approach.
+   */
+  private chooseWay(bot: BotState, x: number, y: number, z: number, snap: SimSnapshot): void {
+    const forks = this.lines.forks;
+    if (!forks.length) return;
+    bot.pos = this.network.locate(x, y, z, bot.pos);
+    const main = this.network.main;
+    let taken = bot.taken;
+    forks.forEach((f, k) => {
+      if (!within(main, bot.pos!.mainS, f.decideFrom, f.branch.to)) {
+        bot.decided[k] = false;
+        return;
+      }
+      if (bot.decided[k] || bot.pos!.path !== MAIN_ROUTE) return;
+      if (!within(main, bot.pos!.mainS, f.decideFrom, f.decideBy)) return;
+      bot.decided[k] = true;
+      let take = false;
+      if (bot.mode.kind === 'race') take = takesBranch(bot.personality, f.branch, bot.rng);
+      else if (bot.mode.kind === 'hunt') {
+        const o = bot.mode.target * SNAPSHOT_STRIDE;
+        const r = snap.riders;
+        const at = this.network.locate(
+          r[o + SNAPSHOT.POS]!,
+          r[o + SNAPSHOT.POS + 1]!,
+          r[o + SNAPSHOT.POS + 2]!,
+        );
+        take = at.path === f.branch.id;
+      }
+      taken = take ? taken | f.bit : taken & ~f.bit;
+    });
+    if (taken !== bot.taken) {
+      bot.taken = taken;
+      bot.line = this.lines.line(taken);
+      bot.s = NaN;
+    }
+  }
+
+  /** Where the bot is on its line: near where it was, at its height. */
+  private locate(bot: BotState, x: number, y: number, z: number): Projection {
+    let here: Projection | null = Number.isNaN(bot.s)
+      ? null
+      : this.line.project3(x, y, z, {
+          maxRise: MAX_RISE,
+          from: bot.s - TRACK_WINDOW,
+          to: bot.s + TRACK_WINDOW,
+        });
+    if (!here || here.distanceSq > LOST_DISTANCE ** 2) here = this.onLine(x, y, z);
+    bot.s = here.s;
+    return here;
+  }
+
+  /** The closest point of the current line to (x, y, z), at that height if any of it is. */
+  private onLine(x: number, y: number, z: number): Projection {
+    const at = this.line.project3(x, y, z, { maxRise: MAX_RISE });
+    return Number.isFinite(at.distanceSq) ? at : this.line.project(x, z);
   }
 
   /** Fastest speed now that still makes every bend in the next stretch. */
@@ -298,6 +472,8 @@ export class Bots {
     lateral: number,
     speed: number,
     snap: SimSnapshot,
+    /** A rider not to treat as an obstacle. */
+    ignore: number,
   ): void {
     this.obstacles.length = 0;
     const yaw = this.line.yawAt(s);
@@ -351,8 +527,9 @@ export class Bots {
     }
     const r = snap.riders;
     for (let j = 0; j < this.sim.riderCount; j++) {
-      if (j === self) continue;
+      if (j === self || j === ignore) continue;
       const o = j * SNAPSHOT_STRIDE;
+      if (r[o + SNAPSHOT.PRESENT]! < 0.5) continue;
       const down = r[o + SNAPSHOT.RIDER_STATE]! !== 0;
       add(
         r[o + SNAPSHOT.POS]!,
@@ -384,7 +561,7 @@ export class Bots {
     course: number,
   ): { offset: number; blockedSpeed: number | null } {
     const [lo, hi] = this.offsetRange(s);
-    const fromCentre = this.lineFromCentre[this.edgeIndex(s)]!;
+    const fromCentre = this.cur.fromCentre[this.edgeIndex(s)]!;
     const rate = lateralRate(speed);
     const oncoming = this.obstacles.some((ob) => ob.oncoming && ob.gap > 0);
     let best = bot.offset;
@@ -456,6 +633,7 @@ export class Bots {
     for (let j = 0; j < this.sim.riderCount; j++) {
       if (j === self || r[j * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_STATE]! !== 0) continue;
       const o = j * SNAPSHOT_STRIDE;
+      if (r[o + SNAPSHOT.PRESENT]! < 0.5) continue;
       const dx = r[o + SNAPSHOT.POS]! - x;
       const dz = r[o + SNAPSHOT.POS + 2]! - z;
       const ahead = dx * -Math.sin(yaw) + dz * -Math.cos(yaw);
@@ -473,6 +651,23 @@ export class Bots {
     return clamp(best, lo, hi);
   }
 
+  /** Where a hunting cop rides: lined up just inside swinging reach on its side of the target. */
+  private huntOffset(
+    hunted: { ahead: number; lateral: number },
+    lateral: number,
+    reach: number,
+    lo: number,
+    hi: number,
+  ): number | null {
+    if (hunted.ahead > HUNT_LINE_UP || hunted.ahead < -6) return null;
+    const side = Math.sign(lateral - hunted.lateral) || 1;
+    const standoff = clamp(0.4 + reach * 0.7, ATTACK_MIN_GAP, reach + 0.3);
+    const want = hunted.lateral + side * standoff;
+    // No room on this side: go round to the other.
+    if (want < lo || want > hi) return clamp(hunted.lateral - side * standoff, lo, hi);
+    return want;
+  }
+
   private wantsSwing(
     bot: BotState,
     self: number,
@@ -481,10 +676,14 @@ export class Bots {
     z: number,
     heading: number,
     snap: SimSnapshot,
+    /** A cop swings only at the racer it hunts, and eagerly. */
+    only: number | null,
   ): boolean {
     const r = snap.riders;
     for (let j = 0; j < this.sim.riderCount; j++) {
       if (j === self || r[j * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_STATE]! !== 0) continue;
+      if (r[j * SNAPSHOT_STRIDE + SNAPSHOT.PRESENT]! < 0.5 || (only !== null && j !== only))
+        continue;
       const o = j * SNAPSHOT_STRIDE;
       const dx = r[o + SNAPSHOT.POS]! - x;
       const dz = r[o + SNAPSHOT.POS + 2]! - z;
@@ -493,7 +692,7 @@ export class Bots {
       // In the swing box: alongside and within reach (skill makes the read sharper).
       const slack = 0.4 * (1 - bot.personality.skill);
       if (Math.abs(ahead) < 0.9 - slack && side > 0.5 && side < 0.3 + reach + 0.2 - slack) {
-        return bot.rng.next() < 0.03 + bot.personality.aggression * 0.12;
+        return bot.rng.next() < (only !== null ? 0.25 : 0.03 + bot.personality.aggression * 0.12);
       }
     }
     return false;

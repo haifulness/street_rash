@@ -1,0 +1,70 @@
+.garage {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.7);
+  color: #fff;
+  font:
+    500 15px/1.4 system-ui,
+    sans-serif;
+}
+.garage-card {
+  padding: 24px 28px;
+  border-radius: 12px;
+  background: rgba(17, 17, 17, 0.94);
+}
+.garage h1 {
+  margin: 0 0 4px;
+  font-size: 26px;
+}
+.garage p {
+  margin: 0 0 16px;
+  opacity: 0.65;
+}
+.garage-weapons {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.garage-weapon {
+  width: 170px;
+  padding: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.15);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.garage-weapon[aria-pressed='true'] {
+  border-color: #ff5a1f;
+  background: rgba(255, 90, 31, 0.14);
+}
+.garage-weapon strong {
+  display: block;
+  font-size: 17px;
+}
+.garage-weapon span {
+  display: block;
+  font-size: 12px;
+  opacity: 0.7;
+}
+.garage-weapon kbd {
+  float: right;
+  font-size: 11px;
+  opacity: 0.5;
+}
+.garage-start {
+  width: 100%;
+  padding: 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #ff5a1f;
+  color: #fff;
+  font: 700 16px/1 system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}

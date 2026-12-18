@@ -1,5 +1,13 @@
 import { computeStats, SIM_HZ, type InputCommand } from '@street-rash/shared';
-import { ovalTrack, squareTrack } from '@street-rash/track-format/testing';
+import { Path, type TrackMeta } from '@street-rash/track-format';
+import {
+  figureEightTrack,
+  forkTrack,
+  junctionTrack,
+  ovalForkTrack,
+  ovalTrack,
+  squareTrack,
+} from '@street-rash/track-format/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   Bots,
@@ -44,6 +52,7 @@ class Course {
     this.race = new Race(track, riders);
     this.views = Array.from({ length: riders }, () => ({
       x: 0,
+      y: 0,
       z: 8,
       vx: 0,
       vz: 0,
@@ -212,11 +221,140 @@ describe('race rules', () => {
   });
 });
 
+/** A bare `Race` on any track, with riders moved along a path in 3D (no physics). */
+class NetCourse {
+  readonly race: Race;
+  readonly events: RaceEvent[] = [];
+  readonly resets: ResetRequest[] = [];
+  readonly views: RacerView[];
+
+  constructor(track: TrackMeta, riders: number) {
+    this.race = new Race(track, riders);
+    const g = track.spawns[0]!;
+    this.views = Array.from({ length: riders }, () => ({
+      x: g.position[0],
+      y: g.position[1],
+      z: g.position[2],
+      vx: 0,
+      vz: 0,
+      crashed: false,
+    }));
+    while (!this.race.started) this.race.update(this.views, this.events, this.resets);
+  }
+
+  /** Put rider `i` at `s` along `path`, moving forward along it at `speed`, `lateral` m to the right. */
+  place(i: number, path: Path, s: number, speed = 10, lateral = 0): void {
+    const p = path.pointAt(s);
+    const yaw = path.yawAt(s);
+    const v = this.views[i]!;
+    v.x = p.x + Math.cos(yaw) * lateral;
+    v.y = p.y + 0.5;
+    v.z = p.z - Math.sin(yaw) * lateral;
+    v.vx = -Math.sin(yaw) * speed;
+    v.vz = -Math.cos(yaw) * speed;
+  }
+
+  tick(): void {
+    this.race.update(this.views, this.events, this.resets);
+  }
+
+  /** `place`, then one tick. */
+  step(i: number, path: Path, s: number, speed = 10, lateral = 0): void {
+    this.place(i, path, s, speed, lateral);
+    this.tick();
+  }
+}
+
+describe('races on a street network', () => {
+  it('ranks a rider down a branch against one on the route by the stretch each has covered', () => {
+    const c = new NetCourse(forkTrack(), 2);
+    const route = c.race.network.main;
+    const alley = c.race.network.path('alley').path;
+    // Both from the start to the fork, then A along the route and B through the alley, B always a
+    // few metres further through its way than A through the route's 60 m.
+    for (let s = 0; s < 20; s += 1) {
+      c.place(0, route, s);
+      c.place(1, route, s + 0.5);
+      c.tick();
+    }
+    for (let f = 0.02; f < 0.98; f += 0.02) {
+      c.place(0, route, 20 + 60 * f);
+      c.place(1, alley, Math.min(alley.length, alley.length * (f + 0.05)));
+      c.tick();
+      expect(c.race.order()).toEqual([1, 0]);
+    }
+  });
+
+  it('counts laps through a branch the same as round the route', () => {
+    const track = forkTrack();
+    track.laps = 2;
+    const c = new NetCourse(track, 1);
+    const route = c.race.network.main;
+    const alley = c.race.network.path('alley').path;
+    for (let lap = 0; lap < 2; lap++) {
+      for (let s = 0; s <= 19; s += 1) c.step(0, route, s);
+      for (let s = 0; s <= alley.length; s += 1) c.step(0, alley, s);
+      for (let s = 81; s <= 401; s += 1) c.step(0, route, s);
+    }
+    expect(ofType(raceEvents(c), 'lap')).toHaveLength(2);
+    expect(ofType(raceEvents(c), 'finish')).toHaveLength(1);
+  });
+
+  it('counts exactly the laps ridden on a figure-8 that crosses over itself', () => {
+    const track = figureEightTrack();
+    track.laps = 3;
+    const c = new NetCourse(track, 1);
+    const route = c.race.network.main;
+    let last = -Infinity;
+    for (let s = 0; s <= 3 * route.length + 1; s += 1) {
+      c.place(0, route, s);
+      c.tick();
+      if (s > 2 && s < 3 * route.length - 2) {
+        // Progress rises steadily, under the bridge and over it.
+        expect(c.race.progress(0) - last).toBeGreaterThan(0.5);
+        expect(c.race.progress(0) - last).toBeLessThan(1.5);
+      }
+      last = c.race.progress(0);
+    }
+    expect(ofType(raceEvents(c), 'lap')).toHaveLength(3);
+  });
+
+  it('puts a rider stuck in a branch back on that branch', () => {
+    const c = new NetCourse(forkTrack(), 1);
+    const route = c.race.network.main;
+    const alley = c.race.network.path('alley').path;
+    for (let s = 0; s <= 19; s += 1) c.step(0, route, s);
+    for (let s = 0; s <= 30; s += 1) c.step(0, alley, s);
+    c.place(0, alley, 30, 0);
+    for (let k = 0; k < 6 * SIM_HZ + 1; k++) c.tick();
+    expect(ofType(raceEvents(c), 'reset')).toEqual([expect.objectContaining({ reason: 'stuck' })]);
+    const r = c.resets[0]!;
+    const want = alley.pointAt(27);
+    expect(Math.hypot(r.x - want.x, r.z - want.z)).toBeLessThan(1.5);
+    expect(r.yaw).toBeCloseTo(alley.yawAt(27), 2);
+  });
+
+  it('never calls riding down a side street the wrong way, and puts a rider left there back on the route', () => {
+    const c = new NetCourse(junctionTrack(), 1);
+    const route = c.race.network.main;
+    const side = c.race.network.path('side').path;
+    for (let s = 0; s <= 50; s += 1) c.step(0, route, s);
+    // Down the side street and back out toward the route, slowly.
+    for (let k = 0; k < 3 * SIM_HZ; k++) c.step(0, side, 2 + k * 0.2, 12);
+    for (let k = 0; k < 3 * SIM_HZ; k++) c.step(0, side, 38 - k * 0.2, -12);
+    expect(c.race.wrongWay(0)).toBe(false);
+    expect(ofType(raceEvents(c), 'reset')).toEqual([expect.objectContaining({ reason: 'stuck' })]);
+    const r = c.resets[0]!;
+    expect(Math.abs(r.x)).toBeLessThan(2.5);
+    expect(r.z).toBeCloseTo(-47, 0);
+  });
+});
+
 const sims: Sim[] = [];
 afterEach(() => sims.splice(0).forEach((s) => s.dispose()));
 
-async function race(seed: number, riders: number, laps: number, agents = false) {
-  const track = ovalTrack();
+async function race(seed: number, riders: number, laps: number, agents = false, make = ovalTrack) {
+  const track = make();
   track.laps = laps;
   if (agents) Object.assign(track.agents, { cars: 3, scooters: 3, pedestrians: 6, dogs: 0 });
   const sim = await Sim.create({
@@ -275,6 +413,32 @@ describe('races in the sim', () => {
     }
   }, 120_000);
 
+  it('races eight bots round a track with a fork, every seed, using both ways', async () => {
+    const ways = new Set<string>();
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const { sim, bots } = await race(seed, 8, 2, false, ovalForkTrack);
+      const inputs: InputCommand[] = [];
+      const events: SimEvent[] = [];
+      for (let t = 0; t < 240 * SIM_HZ && sim.race!.phase !== RACE_PHASE.OVER; t++) {
+        bots.drive(inputs);
+        sim.step(inputs);
+        events.push(...sim.drainEvents());
+        for (let i = 0; i < 8; i++) {
+          const at = sim.race!.racer(i).pos;
+          if (at && !sim.riderStatus(i).crashed) ways.add(at.path);
+        }
+      }
+      expect(
+        sim.race!.results().every((r) => r.finished),
+        `seed ${seed}`,
+      ).toBe(true);
+      expect(ofType(events, 'reset').length, `seed ${seed}`).toBeLessThanOrEqual(4);
+      sim.dispose();
+      sims.length = 0;
+    }
+    expect([...ways].sort()).toEqual(['alley', 'route']);
+  }, 180_000);
+
   it('gets round with traffic and pedestrians about', async () => {
     const { sim, bots } = await race(7, 4, 1, true);
     runRace(sim, bots, 180);
@@ -284,6 +448,15 @@ describe('races in the sim', () => {
   it('replays the same race from the same seed', async () => {
     const a = await race(9, 4, 1);
     const b = await race(9, 4, 1);
+    runRace(a.sim, a.bots, 120);
+    runRace(b.sim, b.bots, 120);
+    expect(a.sim.race!.results()).toEqual(b.sim.race!.results());
+    expect(a.sim.snapshot().riders).toEqual(b.sim.snapshot().riders);
+  }, 60_000);
+
+  it('replays the same race on a track with a fork from the same seed', async () => {
+    const a = await race(11, 6, 1, false, ovalForkTrack);
+    const b = await race(11, 6, 1, false, ovalForkTrack);
     runRace(a.sim, a.bots, 120);
     runRace(b.sim, b.bots, 120);
     expect(a.sim.race!.results()).toEqual(b.sim.race!.results());

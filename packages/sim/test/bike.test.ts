@@ -1,6 +1,7 @@
 import { computeStats } from '@street-rash/shared';
 import { describe, expect, it } from 'vitest';
 import { RIDER_STATE, Sim, SNAPSHOT, type SimEvent } from '../src';
+import type { Bike } from '../src/bike/controller';
 import { Recovery } from '../src/bike/recovery';
 import { v3 } from '../src/vec';
 import { input, makeSim, ofType, pose, PULSE, run, withShapes } from './helpers';
@@ -229,6 +230,78 @@ describe('crashes', () => {
     // Back on the bike where it came to rest by the wall, not sent back to an earlier spot.
     expect(pose(sim).z).toBeGreaterThan(-80);
     expect(pose(sim).z).toBeLessThan(-60);
+  });
+
+  it('lets the player walk the rider after a fall and stand the bike up with the swing button', async () => {
+    const sim = await settled({ map: withShapes(wall) });
+    sim.setWalkControl(0, true);
+    const events: SimEvent[] = [];
+    // Ride into the wall, then wait without input until the rider is on their feet.
+    for (let i = 0; i < 600 && sim.riderStatus(0).riderState !== RIDER_STATE.WALKING; i++) {
+      const crashed = events.some((e) => e.type === 'crash');
+      events.push(...run(sim, 1 / 60, input({ throttle: crashed ? 0 : 1 })));
+    }
+    expect(sim.riderStatus(0).riderState).toBe(RIDER_STATE.WALKING);
+    // Without input the rider just stands there: no walking back on their own.
+    const feet = () => {
+      const r = sim.snapshot().riders;
+      return { x: r[SNAPSHOT.RIDER_POS]!, z: r[SNAPSHOT.RIDER_POS + 2]! };
+    };
+    const still = feet();
+    run(sim, 6);
+    expect(sim.riderStatus(0).riderState).toBe(RIDER_STATE.WALKING);
+    expect(Math.hypot(feet().x - still.x, feet().z - still.z)).toBeLessThan(0.01);
+    // The rider lands facing the wall they hit, so walking on is blocked; turn round (A/D), then walk (W).
+    const blocked = feet();
+    run(sim, 0.5, input({ throttle: 1 }));
+    expect(Math.hypot(feet().x - blocked.x, feet().z - blocked.z)).toBeLessThan(0.3);
+    run(sim, Math.PI / 3.2, input({ steer: 1 }));
+    const before = feet();
+    run(sim, 0.5, input({ throttle: 1 }));
+    expect(Math.hypot(feet().x - before.x, feet().z - before.z)).toBeGreaterThan(1);
+    // Walk to the bike: turn towards it and go, then press swing within reach.
+    for (let i = 0; i < 900 && !sim.riderStatus(0).canLift; i++) {
+      const r = sim.snapshot().riders;
+      const yaw = r[SNAPSHOT.RIDER_YAW]!;
+      const want = Math.atan2(
+        -(r[0]! - r[SNAPSHOT.RIDER_POS]!),
+        -(r[2]! - r[SNAPSHOT.RIDER_POS + 2]!),
+      );
+      const turn = Math.atan2(Math.sin(want - yaw), Math.cos(want - yaw));
+      run(
+        sim,
+        1 / 60,
+        input({
+          throttle: Math.abs(turn) < 0.4 ? 1 : 0,
+          steer: Math.max(-1, Math.min(1, -turn * 3)),
+        }),
+      );
+    }
+    expect(sim.riderStatus(0).canLift).toBe(true);
+    const after = [...run(sim, 0.05, input({ swing: true })), ...run(sim, 3)];
+    expect(ofType(after, 'remount')).toHaveLength(1);
+    expect(sim.riderStatus(0).crashed).toBe(false);
+  });
+
+  it('brings back a bike that ended up inside a building', async () => {
+    // A solid block beside the road, like a row of shophouses.
+    const block = { kind: 'box', halfExtents: [3, 4, 20], position: [12, 4, -60] } as const;
+    const sim = await settled({ map: withShapes(wall, block) });
+    const events: SimEvent[] = [];
+    for (let i = 0; i < 600 && sim.riderStatus(0).riderState !== RIDER_STATE.WALKING; i++) {
+      const crashed = events.some((e) => e.type === 'crash');
+      events.push(...run(sim, 1 / 60, input({ throttle: crashed ? 0 : 1 })));
+    }
+    expect(sim.riderStatus(0).riderState).toBe(RIDER_STATE.WALKING);
+    // Shove the fallen bike into the middle of the block, as a hard tumble through its wall would.
+    const body = (sim as unknown as { bikes: Bike[] }).bikes[0]!.body;
+    body.setTranslation({ x: 12, y: 1, z: -60 }, true);
+    run(sim, 1 / 60);
+    const t = body.translation();
+    expect(Math.abs(t.x - 12) > 3 || Math.abs(t.z + 60) > 20).toBe(true);
+    // And the rider gets back on as usual.
+    const after = run(sim, 15);
+    expect(ofType(after, 'remount')).toHaveLength(1);
   });
 
   it('keeps the other riders racing while one is down', async () => {

@@ -71,7 +71,9 @@ export function buildMap(world: RAPIER.World, map: StaticMap): void {
       const [rx, ry, rz] = shape.rotation ?? [0, 0, 0];
       desc = RAPIER.ColliderDesc.cuboid(hx, hy, hz).setRotation(eulerQuat(rx, ry, rz));
     } else if (shape.kind === 'trimesh') {
-      desc = RAPIER.ColliderDesc.trimesh(shape.vertices, shape.indices);
+      // Without fixing internal edges a fast body meets the edges between road triangles as ghost
+      // contacts with steep normals, and stops dead on flat road.
+      desc = RAPIER.ColliderDesc.trimesh(shape.vertices, shape.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES);
     } else {
       // Rapier cylinders run along Y; roll 90° about Z to lay them along X, then apply yaw.
       desc = RAPIER.ColliderDesc.cylinder(shape.halfLength, shape.radius).setRotation(

@@ -2,25 +2,27 @@ import {
   computeStats,
   getBike,
   getWeapon,
-  WEAPON_IDS,
+  RACER_WEAPON_IDS,
   WEAPONS,
   type WeaponId,
   NEUTRAL_INPUT,
   RIDERS_PER_RACE,
   type InputCommand,
 } from '@street-rash/shared';
-import { Bots, FixedStepLoop, RACE_PHASE, Sim } from '@street-rash/sim';
+import { Bots, FixedStepLoop, RACE_PHASE, RIDER_STATE, Sim } from '@street-rash/sim';
 import { Vector3 } from 'three';
 import { createTuningPanel } from './dev/tuning-panel';
 import { Keyboard } from './input/keyboard';
 import { AgentView } from './render/agent-view';
 import { AssetLibrary } from './render/assets';
 import { BikeView } from './render/bike-view';
+import { crewOf } from './render/crews';
 import { ChaseCamera } from './render/chase-camera';
 import { createMapView } from './render/map-view';
 import { createView } from './render/scene';
 import { setupTrackLighting } from './render/track-lighting';
 import { TrackView } from './render/track-view';
+import { pickWeapon } from './ui/garage';
 import { Hud } from './ui/hud';
 import { ordinal, RaceHud } from './ui/race-hud';
 import { ResultsScreen } from './ui/results';
@@ -41,7 +43,17 @@ const OPPONENT_BIKES = [
 ];
 const OPPONENT_COLORS = [0x3b82f6, 0x10b981, 0xa855f7, 0xeab308, 0xef4444, 0x14b8a6, 0xf472b6];
 const PLAYER_COLOR = 0xff5a1f;
+/** Rider clothing styles (riders/rider_<style>.glb), handed out to racers in turn from the player. */
+const RIDER_STYLES = ['leather', 'vest', 'tracksuit', 'shirtless', 'veston', 'tee'] as const;
+/** Police patrols: how many bikes, which model and its paint. */
+const POLICE_BIKES = 2;
+const POLICE_BIKE = 'striker-900';
+const POLICE_COLOR = 0xf4f4f2;
 const SUN_OFFSET = new Vector3(30, 60, 20);
+/** The chase camera keeps this far off walls, metres. */
+/** How long a blow freezes the riders' animation, plus 1 ms per point of damage. */
+const HIT_STOP_SEC = 0.06;
+const CAMERA_WALL_RADIUS = 0.35;
 const DEFAULT_TRACK = 'vn-old-quarter';
 const DEFAULT_PLAYER_WEAPON: WeaponId = 'bottle';
 /** `?map=proving` keeps the flat proving ground for handling work. */
@@ -56,7 +68,13 @@ async function main(): Promise<void> {
   const params = new URLSearchParams(location.search);
   const requested = params.get('bike') ?? DEFAULT_PLAYER_BIKE;
   const mapId = params.get('map') ?? DEFAULT_TRACK;
-  const playerWeapon = getWeapon(params.get('weapon') ?? DEFAULT_PLAYER_WEAPON).id;
+  // The garage picks the player's weapon, shown while the race loads behind it. `?weapon=` and dev
+  // autopilot skip it.
+  const weaponParam = params.get('weapon');
+  const garage =
+    weaponParam !== null || (import.meta.env.DEV && params.has('autopilot'))
+      ? Promise.resolve(getWeapon(weaponParam ?? DEFAULT_PLAYER_WEAPON).id)
+      : pickWeapon(document.body, DEFAULT_PLAYER_WEAPON);
   const playerModel = getBike(requested);
   const bikeIds = [playerModel.id, ...OPPONENT_BIKES].slice(0, RIDERS_PER_RACE);
 
@@ -74,15 +92,21 @@ async function main(): Promise<void> {
       console.warn(`track ${mapId} unavailable, using the proving ground`, err);
     }
   }
-  // Opponents get a weapon picked from the seed until the garage gives everyone a loadout.
+  const playerWeapon = await garage;
+  // Opponents get a weapon picked from the seed.
   const weapons = bikeIds.map((_, i) =>
-    i === PLAYER ? playerWeapon : WEAPON_IDS[(seed >>> (i * 3)) % WEAPON_IDS.length]!,
+    i === PLAYER ? playerWeapon : RACER_WEAPON_IDS[(seed >>> (i * 3)) % RACER_WEAPON_IDS.length]!,
   );
   const sim = await Sim.create({
     seed,
     bikes: bikeIds.map((id) => computeStats(id)),
     weapons,
-    ...(track ? { track: raceTrack(track.track, params) } : {}),
+    ...(track
+      ? {
+          track: raceTrack(track.track, params),
+          police: { count: POLICE_BIKES, bike: computeStats(POLICE_BIKE) },
+        }
+      : {}),
   });
   let render = () => view.renderer.render(view.scene, view.camera);
   if (track) {
@@ -106,7 +130,7 @@ async function main(): Promise<void> {
     import.meta.env.DEV && params.has('reference') ? track?.track.render.reference : undefined;
   // Bots ride every opponent. A stand-in bot rides for the player with `?autopilot` (dev, for
   // watching a whole race) and after the player finishes.
-  const riders = Array.from({ length: sim.riderCount }, (_, i) => i);
+  const riders = Array.from({ length: sim.racerCount }, (_, i) => i);
   const opponents = track
     ? new Bots(sim, track.track, {
         riders: riders.filter((i) => i !== PLAYER),
@@ -119,7 +143,9 @@ async function main(): Promise<void> {
     : undefined;
   const autopilot = import.meta.env.DEV && params.has('autopilot');
   if (import.meta.env.DEV) Object.assign(window, { bots: { opponents, standIn } });
-  const rider = await assets.tryLoad('riders/rider.glb');
+  // One model per clothing style; each racer gets a style and a palette, cops the police model.
+  const riderStyles = await Promise.all(RIDER_STYLES.map((s) => assets.tryLoad(`riders/rider_${s}.glb`)));
+  const policeRider = await assets.tryLoad('riders/rider_police.glb');
   const weaponModels = new Map<string, GLTF>();
   await Promise.all(
     Object.values(WEAPONS).map(async (w) => {
@@ -127,14 +153,27 @@ async function main(): Promise<void> {
       if (gltf) weaponModels.set(w.id, gltf);
     }),
   );
-  const bikeModels = await Promise.all(bikeIds.map((id) => assets.tryLoad(`bikes/${id}.glb`)));
-  const bikes = bikeIds.map((id, i) => {
+  // Racers, then the police bikes the sim added after them.
+  const allBikeIds = [
+    ...bikeIds,
+    ...Array.from({ length: sim.riderCount - bikeIds.length }, () => POLICE_BIKE),
+  ];
+  const bikeModels = await Promise.all(allBikeIds.map((id) => assets.tryLoad(`bikes/${id}.glb`)));
+  const bikes = allBikeIds.map((id, i) => {
+    const police = sim.isPolice(i);
     const bike = new BikeView(
       i,
       sim.stats(i),
       getBike(id),
-      i === PLAYER ? PLAYER_COLOR : OPPONENT_COLORS[i - 1]!,
-      { bike: bikeModels[i], rider, outfit: i, weapons: weaponModels },
+      police ? POLICE_COLOR : i === PLAYER ? PLAYER_COLOR : OPPONENT_COLORS[i - 1]!,
+      {
+        bike: bikeModels[i],
+        rider: police ? policeRider : riderStyles[i % RIDER_STYLES.length],
+        outfit: police ? 0 : i,
+        crew: police ? undefined : crewOf(i),
+        weapons: weaponModels,
+        police,
+      },
     );
     view.scene.add(...bike.objects);
     return bike;
@@ -144,7 +183,9 @@ async function main(): Promise<void> {
 
   const keyboard = new Keyboard();
   const loop = new FixedStepLoop();
-  const chase = new ChaseCamera(view.camera);
+  const chase = new ChaseCamera(view.camera, (from, dir, max) =>
+    sim.clearDistance(from, dir, max, CAMERA_WALL_RADIUS),
+  );
   const hud = new Hud(hudRoot);
   const raceHud = sim.race ? new RaceHud(hudRoot) : undefined;
   const results = new ResultsScreen(document.body, () => {
@@ -153,8 +194,17 @@ async function main(): Promise<void> {
     location.search = params.toString();
   });
   const riderName = (id: number): string =>
-    id === PLAYER ? 'You' : (opponents?.personality(id)?.name ?? `Rider ${id + 1}`);
+    id === PLAYER
+      ? 'You'
+      : sim.isPolice(id)
+        ? 'Police'
+        : (opponents?.personality(id)?.name ?? `Rider ${id + 1}`);
+  /** Police bikes hunting the player. */
+  const huntedBy = new Set<number>();
   const fx = new HitFx();
+  const camForward = new Vector3();
+  /** Seconds of hit-stop left. */
+  let hitStop = 0;
   view.scene.add(fx.root);
   const fxAt = new Vector3();
   if (import.meta.env.DEV) createTuningPanel(sim, PLAYER, playerModel.id);
@@ -181,7 +231,10 @@ async function main(): Promise<void> {
       alpha = loop.advance(frameSeconds, () => {
         opponents?.drive(inputs);
         const done = sim.race?.racer(PLAYER).finishTick != null;
-        if (standIn && (autopilot || done)) standIn.drive(inputs);
+        const botDriven = standIn !== undefined && (autopilot || done);
+        // After a fall the player walks back to the bike themselves; a stand-in bot walks on its own.
+        sim.setWalkControl(PLAYER, !botDriven);
+        if (botDriven) standIn.drive(inputs);
         else inputs[PLAYER] = keyboard.sample();
         sim.step(inputs);
         [prev, curr] = [curr, sim.snapshot(prev)];
@@ -200,23 +253,49 @@ async function main(): Promise<void> {
       if (e.type === 'finish' && e.riderId === PLAYER) hud.flash(`FINISHED ${ordinal(e.position)}`);
       if (e.type === 'hit') {
         fx.hit(fxAt.set(...e.position), e.damage);
-        if (e.targetId === PLAYER) fx.shake(0.04 + e.damage * 0.002);
-        else if (e.riderId === PLAYER) fx.shake(0.02);
+        // The victim rocks away from the blow (the way the sim shoves them); the striker leans into it.
+        // side 1 swings to the striker's right, so a positive roll leans that way.
+        bikes[e.targetId]?.knock(e.side * (1.2 + e.damage * 0.03));
+        bikes[e.riderId]?.knock(e.side * 0.5);
+        if (e.targetId === PLAYER) fx.shake(0.07 + e.damage * 0.003);
+        else if (e.riderId === PLAYER) fx.shake(0.05 + e.damage * 0.0015);
+        // A blow the player is part of freezes the animation for a moment, so it lands with weight.
+        if (e.riderId === PLAYER || e.targetId === PLAYER) hitStop = HIT_STOP_SEC + e.damage * 0.001;
         if (e.riderId === PLAYER || e.targetId === PLAYER)
           hud.flash(e.riderId === PLAYER ? `HIT −${e.damage}` : `OUCH −${e.damage}`);
       }
+      if ((e.type === 'policeArrived' || e.type === 'policeTarget') && e.targetId === PLAYER) {
+        huntedBy.add(e.riderId);
+        hud.flash('POLICE!');
+      } else if (e.type === 'policeTarget') huntedBy.delete(e.riderId);
+      if (e.type === 'policeLeaving' && huntedBy.delete(e.riderId)) hud.flash('THE POLICE BACKED OFF');
       if (e.type === 'weaponSwap' && e.riderId === PLAYER)
         hud.flash(`TOOK THE ${getWeapon(e.weapon).name.toUpperCase()}`);
       if (e.type === 'weaponSwap' && e.targetId === PLAYER)
         hud.flash(`LOST YOUR ${getWeapon(e.weapon).name.toUpperCase()}`);
     }
 
+    // During hit-stop the riders' animation all but stops while the world goes on.
+    const animSeconds = paused ? 0 : hitStop > 0 ? frameSeconds * 0.05 : frameSeconds;
+    hitStop = Math.max(0, hitStop - frameSeconds);
     for (const bike of bikes) {
       bike.update(prev, curr, alpha);
-      bike.tick(paused ? 0 : frameSeconds, view.camera);
+      bike.tick(animSeconds, view.camera);
     }
     const status = sim.riderStatus(PLAYER);
-    const player = bikes[PLAYER]!.root;
+    // While walking back to the bike, the camera follows the rider on foot so they can dodge traffic.
+    const onFoot = status.riderState === RIDER_STATE.WALKING ? bikes[PLAYER]!.rider?.root : undefined;
+    // Off the bike, an arrow points to it from the camera's point of view (until it is in reach).
+    if (onFoot && !status.canLift) {
+      const bike = bikes[PLAYER]!.root.position;
+      const dx = bike.x - onFoot.position.x;
+      const dz = bike.z - onFoot.position.z;
+      view.camera.getWorldDirection(camForward);
+      // Clockwise angle from the camera's forward to the bike, seen from above (+Y up, so right is -cross).
+      const bearing = Math.atan2(camForward.x * dz - camForward.z * dx, camForward.x * dx + camForward.z * dz);
+      hud.pointToBike(bearing, Math.hypot(dx, dz));
+    } else hud.pointToBike(null);
+    const player = onFoot ?? bikes[PLAYER]!.root;
     chase.update(
       player,
       status.forwardSpeed,
@@ -242,8 +321,9 @@ async function main(): Promise<void> {
     fx.update(paused ? 0 : frameSeconds, view.camera);
     hud.update(status);
     if (sim.race) {
-      raceHud?.update(sim.race, PLAYER, sim.riderCount);
-      if (sim.race.phase === RACE_PHASE.OVER) results.show(sim.race.results(), PLAYER, riderName);
+      raceHud?.update(sim.race, PLAYER, sim.racerCount);
+      if (sim.race.phase === RACE_PHASE.OVER)
+        results.show(sim.race.results(), PLAYER, riderName, (id) => (sim.isPolice(id) ? undefined : crewOf(id)));
     }
 
     render();

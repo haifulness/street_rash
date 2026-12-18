@@ -9,6 +9,14 @@ export interface Personality {
   nitroHabit: number;
 }
 
+/** Police riders: sharp, relentless, nitro whenever they are behind. */
+export const POLICE_PERSONALITY: Personality = {
+  name: 'Police',
+  skill: 0.9,
+  aggression: 1,
+  nitroHabit: 1,
+};
+
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
 /** The field, best first. Difficulty scales skill and aggression. */

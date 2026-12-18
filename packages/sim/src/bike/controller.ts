@@ -55,11 +55,19 @@ const STEER_SPEED_SOFTEN = 1500;
 const STEER_GRIP_OVERSHOOT = 1.2;
 const STEER_RESPONSE = 10;
 
-const MAX_LEAN = 0.8; // rad, ≈ 46°
-const LEAN_RESPONSE = 8;
+/** Lean limit, rad (≈ 30°): heavy street bikes never lie over on their side. */
+const MAX_LEAN = 0.52;
+/** Share of the balancing lean shown: riders hold the bike more upright and lean their weight instead. */
+const LEAN_SHARE = 0.7;
+/** How fast the lean follows, 1/s, for a bike of LEAN_REFERENCE_KG; heavier bikes roll in more slowly. */
+const LEAN_RESPONSE = 4;
+const LEAN_REFERENCE_KG = 150;
 const MAX_FORK_ANGLE = 0.5;
 const FORK_RESPONSE = 12;
 const GRAVITY = 9.81;
+
+/** Where parked bikes wait: well below anything on a course. */
+const PARK_POSITION = v3(0, -500, 0);
 
 export type BikeEvent =
   | { type: 'nitroStart' }
@@ -79,6 +87,8 @@ export class Bike {
 
   /** True from a crash until the rider is back on the bike. */
   crashed = false;
+  /** False while parked off the course (a police bike off duty): no physics, no contacts. */
+  active = true;
   /** The knocked-off rider: thrown, getting up, walking back, lifting the bike, climbing on. */
   readonly recovery = new Recovery();
   /** Signed speed along the bike's heading, m/s. */
@@ -150,7 +160,7 @@ export class Bike {
   /** Apply this tick's controls. Call before `world.step()`. */
   preStep(world: RAPIER.World, input: InputCommand, events: BikeEvent[]): void {
     if (this.crashed) {
-      this.updateCrashed(world, events);
+      this.updateCrashed(world, input, events);
       return;
     }
 
@@ -303,9 +313,10 @@ export class Bike {
     const yawRate = dot(this.body.angvel(), WORLD_UP);
     // Lean that balances the turn: tan(lean) = v·ω / g. Positive lean = leaning right.
     const targetLean = this.grounded
-      ? clamp(Math.atan2(-this.forwardSpeed * yawRate, GRAVITY), -MAX_LEAN, MAX_LEAN)
+      ? clamp(LEAN_SHARE * Math.atan2(-this.forwardSpeed * yawRate, GRAVITY), -MAX_LEAN, MAX_LEAN)
       : this.lean;
-    this.lean += (targetLean - this.lean) * smoothing(LEAN_RESPONSE, SIM_DT);
+    const response = LEAN_RESPONSE * Math.sqrt(LEAN_REFERENCE_KG / this.stats.massKg);
+    this.lean += (targetLean - this.lean) * smoothing(response, SIM_DT);
     const targetFork = (input.steer * MAX_FORK_ANGLE) / (1 + Math.abs(this.forwardSpeed) / 10);
     this.forkAngle += (targetFork - this.forkAngle) * smoothing(FORK_RESPONSE, SIM_DT);
     this.wheelAngle += (this.forwardSpeed / this.stats.wheelRadiusRear) * SIM_DT;
@@ -349,6 +360,24 @@ export class Bike {
     return true;
   }
 
+  /** Take the bike out of the world: far below the course, its body disabled. Riding bikes only. */
+  park(): void {
+    if (this.crashed || !this.active) return;
+    this.placeAt(PARK_POSITION, 0);
+    this.body.setEnabled(false);
+    this.active = false;
+    this.forwardSpeed = 0;
+  }
+
+  /** Bring a parked bike onto the course at `position`, heading `yaw` at `speed` m/s. */
+  deploy(position: V3, yaw: number, speed: number): void {
+    this.body.setEnabled(true);
+    this.active = true;
+    this.placeAt(position, yaw);
+    this.body.setLinvel(v3(-Math.sin(yaw) * speed, 0, -Math.cos(yaw) * speed), true);
+    this.forwardSpeed = speed;
+  }
+
   /**
    * Keep `share` of the bike's horizontal speed: 0 stops it dead against something big met slowly,
    * just under 1 rides on through something small.
@@ -378,6 +407,9 @@ export class Bike {
     const rot = this.body.rotation();
     const seat = add(v3(t.x, t.y, t.z), rotate(rot, v3(0, SEAT_HEIGHT, 0)));
     this.recovery.start(seat, this.body.linvel(), headingOf(rot));
+    // Riderless, the bike tumbles fast and spinning: full CCD keeps it out of the buildings. (While
+    // riding, soft CCD is used instead so crash detection sees the speed into a wall.)
+    this.body.enableCcd(true);
     if (this.nitro.cancel()) events.push({ type: 'nitroEnd' });
     for (const wheel of this.wheels) {
       wheel.grounded = false;
@@ -387,18 +419,23 @@ export class Bike {
     events.push({ type: 'crash', cause });
   }
 
-  private updateCrashed(world: RAPIER.World, events: BikeEvent[]): void {
+  private updateCrashed(world: RAPIER.World, input: InputCommand, events: BikeEvent[]): void {
     // Cooldown keeps running while down.
     const nitroChange = this.nitro.update(false, false);
     if (nitroChange === 'ready') events.push({ type: 'nitroReady' });
     this.forwardSpeed = 0;
     this.lean = 0;
     this.forkAngle = 0;
-    const back = this.recovery.update(world, this.body, {
-      yaw: this.safePoint.yaw,
-      height: Bike.spawnHeight(this.stats),
-      fallback: this.safePoint.position,
-    });
+    const back = this.recovery.update(
+      world,
+      this.body,
+      {
+        yaw: this.safePoint.yaw,
+        height: Bike.spawnHeight(this.stats),
+        fallback: this.safePoint.position,
+      },
+      input,
+    );
     // While the rider stands it up and climbs on, the bike goes where they put it.
     const held = this.recovery.bikePose();
     if (held) {
@@ -408,6 +445,7 @@ export class Bike {
       this.body.setAngvel(v3(), true);
     }
     if (!back) return;
+    this.body.enableCcd(false);
     this.velocityBeforeStep = v3();
     this.crashed = false;
     this.ticksSinceSafePoint = 0;

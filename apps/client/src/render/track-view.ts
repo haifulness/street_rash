@@ -142,8 +142,11 @@ export class TrackView {
       if (!(n instanceof Mesh)) return;
       n.material = this.materials.get((n.material as Material).name) ?? n.material;
       n.receiveShadow = true;
-      const m = /^proxy_(\d+)$/.exec(n.name) ?? /^proxy_(\d+)$/.exec(n.parent?.name ?? '');
-      if (m) this.chunks[Number(m[1])]!.proxy = n;
+      // A chunk's proxy is one mesh, or a group of meshes when it has several materials.
+      const own = /^proxy_(\d+)$/.exec(n.name);
+      const parent = /^proxy_(\d+)$/.exec(n.parent?.name ?? '');
+      if (own) this.chunks[Number(own[1])]!.proxy = n;
+      else if (parent) this.chunks[Number(parent[1])]!.proxy = n.parent!;
     });
     this.root.add(proxy);
   }

@@ -1,4 +1,4 @@
-import { computeStats, SIM_HZ, type WeaponId } from '@street-rash/shared';
+import { computeStats, SIM_HZ, WEAPON_IDS, type WeaponId } from '@street-rash/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Bike } from '../src/bike/controller';
 import {
@@ -104,8 +104,8 @@ describe('swings', () => {
   it('ignores Space until the last swing and its cooldown are over', async () => {
     const sim = await sideBySide(['bat', 'hand'], 6);
     const events: SimEvent[] = [];
-    // Tap Space every 8 ticks for one second: a bat swing plus cooldown takes about 1.3 s.
-    for (let i = 0; i < SIM_HZ; i++) {
+    // Tap Space every 8 ticks for 0.8 s: a swing plus its cooldown takes about 1 s.
+    for (let i = 0; i < SIM_HZ * 0.8; i++) {
       sim.step([i % 8 === 0 ? SWING : IDLE]);
       events.push(...sim.drainEvents());
     }
@@ -129,8 +129,8 @@ describe('hits', () => {
     const events = swingOnce(sim);
     const hits = ofType(events, 'hit');
     expect(hits).toHaveLength(1);
-    expect(hits[0]).toMatchObject({ riderId: 0, targetId: 1, weapon: 'bat', side: 1, damage: 34 });
-    expect(sim.riderStatus(1).health).toBe(MAX_HEALTH - 34);
+    expect(hits[0]).toMatchObject({ riderId: 0, targetId: 1, weapon: 'bat', side: 1, damage: 25 });
+    expect(sim.riderStatus(1).health).toBe(MAX_HEALTH - 25);
     // Shoved away from the attacker, but not knocked off.
     expect(x(sim, 1)).toBeGreaterThan(before + 0.2);
     expect(sim.riderStatus(1).crashed).toBe(false);
@@ -163,7 +163,7 @@ describe('hits', () => {
     }
     const knock = ofType(events, 'crash').find((e) => e.riderId === 1);
     expect(knock?.cause).toBe('hit');
-    expect(ofType(events, 'hit').filter((e) => e.targetId === 1)).toHaveLength(5);
+    expect(ofType(events, 'hit').filter((e) => e.targetId === 1)).toHaveLength(4);
     expect(sim.riderStatus(1).health).toBe(0);
     expect(ofType(events, 'weaponSwap')).toEqual([
       expect.objectContaining({ riderId: 0, targetId: 1, weapon: 'bat', gave: 'hand' }),
@@ -196,20 +196,20 @@ describe('hits', () => {
 });
 
 describe('health', () => {
-  it.each([
-    ['bat', 3],
-    ['bottle', 4],
-    ['hand', 5],
-  ] as const)('a %s knocks a rider off in %i hits', async (weapon, hits) => {
-    const sim = await sideBySide([weapon, 'hand']);
-    const events: SimEvent[] = [];
-    for (let i = 0; i < 8 && !sim.riderStatus(1).crashed; i++) {
-      events.push(...swingOnce(sim));
-      regroup(sim);
-    }
-    expect(sim.riderStatus(1).crashed).toBe(true);
-    expect(ofType(events, 'hit').filter((e) => e.targetId === 1)).toHaveLength(hits);
-  });
+  // No weapon has an advantage: every one, and the kick, takes four hits.
+  it.each(WEAPON_IDS.map((w) => [w, 4] as const))(
+    'a %s knocks a rider off in %i hits',
+    async (weapon, hits) => {
+      const sim = await sideBySide([weapon, 'hand']);
+      const events: SimEvent[] = [];
+      for (let i = 0; i < 8 && !sim.riderStatus(1).crashed; i++) {
+        events.push(...swingOnce(sim));
+        regroup(sim);
+      }
+      expect(sim.riderStatus(1).crashed).toBe(true);
+      expect(ofType(events, 'hit').filter((e) => e.targetId === 1)).toHaveLength(hits);
+    },
+  );
 
   it('crashes cost no health', async () => {
     const wall = { kind: 'box', halfExtents: [10, 1.5, 0.5], position: [0, 1.5, -80] } as const;
