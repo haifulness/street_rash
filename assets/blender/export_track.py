@@ -30,7 +30,7 @@ from srlib.export import export_glb  # noqa: E402
 from srlib.paths import BLEND_OUT, BUILD, MATERIALS, RENDERS  # noqa: E402
 from srlib.scene import decimated_copy, tri_count  # noqa: E402
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 LOD1_RATIO = 0.3
 WORLD_STRENGTH = 0.8
 SUN_CLAMP = 20.0
@@ -87,7 +87,8 @@ def metadata(track_id):
     pts = [Vector(p.co[:3]) for p in centre.data.splines[0].points]
     length = sum((pts[(i + 1) % len(pts)] - pts[i]).length for i in range(len(pts)))
     lanes = [{"id": o.name, "direction": int(o["direction"]), "points": curve_points(o),
-              "speedLimit": float(o["speed_limit"])} for o in objects("lane_")]
+              "speedLimit": float(o["speed_limit"]), "closed": bool(o["closed"]),
+              "next": json.loads(o["next"]) if "next" in o else []} for o in objects("lane_")]
     data = {
         "version": FORMAT_VERSION,
         "id": track_id,
@@ -97,6 +98,7 @@ def metadata(track_id):
         **({"roadHalfWidth": float(root["road_half_width"])} if "road_half_width" in root else {}),
         "centerline": curve_points(centre),
         "racingLine": curve_points(bpy.data.objects["racingline"]),
+        **network(),
         "spawns": [{"position": game(o.location), "yaw": yaw_of(o)} for o in objects("spawn_")],
         "checkpoints": [{"position": game(o.location), "yaw": yaw_of(o), "halfWidth": float(o["half_width"])}
                         for o in objects("checkpoint_")],
@@ -125,6 +127,27 @@ def metadata(track_id):
         props.append(entry)
     data["render"] = {"props": props}
     return data
+
+
+def network():
+    """The street network: branches off the route, side streets, junctions and plazas."""
+    curves = lambda prefix: [o for o in objects(prefix) if o.type == "CURVE"]  # noqa: E731
+    branches = []
+    for o in curves("branch_"):
+        sid = o.name[len("branch_"):]
+        branches.append({"id": sid, "kind": o["kind"], "points": curve_points(o), "halfWidth": float(o["half_width"]),
+                         "racingLine": curve_points(bpy.data.objects[f"branchline_{sid}"]),
+                         "from": float(o["from_s"]), "to": float(o["to_s"])})
+    sides = [{"id": o.name[len("side_"):], "kind": o["kind"], "points": curve_points(o), "halfWidth": float(o["half_width"])}
+             for o in curves("side_")]
+    junctions = []
+    for o in objects("junction_"):
+        j = {"id": o.name[len("junction_"):], "position": game(o.location), "paths": json.loads(o["paths"])}
+        if o.get("signal"):
+            j["signal"] = json.loads(o["signal"])
+        junctions.append(j)
+    plazas = [{"id": o.name, "points": curve_points(o)} for o in curves("plaza_")]
+    return {"branches": branches, "sideStreets": sides, "junctions": junctions, "plazas": plazas}
 
 
 def chunk_meshes():

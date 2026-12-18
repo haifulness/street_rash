@@ -13,11 +13,23 @@ export interface Projection {
   lateral: number;
   /** Squared horizontal distance to the path. */
   distanceSq: number;
+  /** Height of the point above the path at the closest point, metres. */
+  rise: number;
+}
+
+/** Where `project3` looks: an arc-length window and how far above or below the path a point may be. */
+export interface ProjectOptions {
+  /** Only points within this height of the path count (a road under a bridge is not the bridge). */
+  maxRise?: number;
+  /** Look only between these distances along the path; on a closed path the window may wrap. */
+  from?: number;
+  to?: number;
 }
 
 /**
  * A polyline measured by arc length. Closed paths wrap: `s` beyond the length continues from
- * the start. Distances and projections ignore height.
+ * the start. Distances are measured on the ground plane; `project3` can also skip parts of the path
+ * at another height, for roads that cross over each other.
  */
 export class Path {
   readonly length: number;
@@ -82,12 +94,37 @@ export class Path {
     return Math.atan2(-(this.xs[j]! - this.xs[i]!), -(this.zs[j]! - this.zs[i]!));
   }
 
-  /** Closest point on the path to (x, z). Linear in the point count. */
+  /** Closest point on the path to (x, z), at any height. Linear in the point count. */
   project(x: number, z: number): Projection {
-    let best = { s: 0, lateral: 0, distanceSq: Infinity };
+    return this.project3(x, 0, z);
+  }
+
+  /**
+   * Closest point on the path to (x, y, z), measured on the ground plane, among the parts of the path
+   * that pass within `maxRise` of the point's height and lie in the [`from`, `to`] window. With no
+   * such part, `distanceSq` is Infinity. Linear in the number of segments searched.
+   */
+  project3(x: number, y: number, z: number, options: ProjectOptions = {}): Projection {
+    const maxRise = options.maxRise ?? Infinity;
+    let best = { s: 0, lateral: 0, distanceSq: Infinity, rise: 0 };
     const n = this.xs.length;
     const segments = this.cum.length - 1;
-    for (let i = 0; i < segments; i++) {
+    let first = 0;
+    let count = segments;
+    if (options.from !== undefined && options.to !== undefined) {
+      // A window over half the path searches all of it: simpler, and it can't wrap the wrong way.
+      const from = this.closed ? options.from : Math.min(options.from, options.to);
+      const span = this.closed
+        ? this.wrap(options.to - options.from)
+        : Math.abs(options.to - options.from);
+      if (span < this.length / 2) {
+        first = this.locate(from)[0];
+        const last = this.locate(from + span)[0];
+        count = ((last - first + segments) % segments) + 1;
+      }
+    }
+    for (let k = 0; k < count; k++) {
+      const i = (first + k) % segments;
       const j = (i + 1) % n;
       const ax = this.xs[i]!;
       const az = this.zs[i]!;
@@ -99,9 +136,11 @@ export class Path {
       const pz = az + dz * t;
       const d2 = (x - px) ** 2 + (z - pz) ** 2;
       if (d2 < best.distanceSq) {
+        const rise = y - (this.ys[i]! + (this.ys[j]! - this.ys[i]!) * t);
+        if (Math.abs(rise) > maxRise) continue;
         // Right of travel direction (dx, dz) seen from above (+Y up) is (-dz, dx).
         const lateral = ((x - px) * -dz + (z - pz) * dx) / Math.sqrt(len2);
-        best = { s: this.cum[i]! + Math.sqrt(len2) * t, lateral, distanceSq: d2 };
+        best = { s: this.cum[i]! + Math.sqrt(len2) * t, lateral, distanceSq: d2, rise };
       }
     }
     return best;

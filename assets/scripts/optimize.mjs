@@ -7,7 +7,7 @@ import { copyFile, mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Logger, NodeIO } from '@gltf-transform/core';
+import { Logger, NodeIO, PropertyType } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, meshopt, prune, resample, textureCompress } from '@gltf-transform/functions';
 import { Mode, toktx } from '@gltf-transform/cli';
@@ -66,7 +66,9 @@ for (const src of await files(BUILD)) {
     toktx({ mode: Mode.UASTC, slots: DATA_SLOTS, level: 2, rdo: true, rdoLambda: 2, zstd: 18 }),
   );
   await doc.transform(
-    dedup(),
+    // Materials are never merged: the client swaps them by name for the shared set in materials.glb,
+    // so two that look alike here (untextured asphalt and grass in a proxy) must keep their names.
+    dedup({ propertyTypes: [PropertyType.ACCESSOR, PropertyType.MESH, PropertyType.TEXTURE] }),
     prune({ keepLeaves: true, keepAttributes: true, keepIndices: true }),
     resample(),
     meshopt({ encoder: MeshoptEncoder, level: 'medium' }),

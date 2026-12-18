@@ -443,3 +443,10 @@ def striker(bike):
 
 
 BUILDERS = {"sparrow-110": sparrow, "striker-900": striker}
+
+# The rest of the roster lives in one module per family of bikes. They use the helpers above through
+# `from generators import bikes as B`, so they are imported only after those exist.
+from generators import bikes_classic, bikes_offroad, bikes_sport  # noqa: E402
+
+for _family in (bikes_classic, bikes_offroad, bikes_sport):
+    BUILDERS.update(_family.BUILDERS)

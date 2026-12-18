@@ -1,5 +1,5 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { SIM_DT, SIM_HZ } from '@street-rash/shared';
+import { SIM_DT, SIM_HZ, type InputCommand } from '@street-rash/shared';
 import { add, LOCAL_FORWARD, rotate, v3, yawQuat, type Quat, type V3 } from '../vec';
 
 /**
@@ -48,6 +48,13 @@ const WALK_SPEED = 2.2;
 const BESIDE = 0.75;
 /** Height above the rider's feet at which walls stop a sliding rider. */
 const WALL_CHECK_HEIGHT = 0.4;
+/** A rider walking under the player's control: forward and backward speeds (m/s) and turn rate (rad/s). */
+/** The player runs back to the bike (W); bots walk. */
+const CONTROLLED_WALK_SPEED = 5.5;
+const CONTROLLED_BACK_SPEED = 1.4;
+const CONTROLLED_TURN_RATE = 3.2;
+/** A controlled rider can start lifting the bike from this close to it, metres. */
+export const LIFT_REACH = 2.0;
 /** A bike resting farther than this from the last good riding spot has left the course: recover there. */
 const LOST_DISTANCE = 30;
 
@@ -69,6 +76,13 @@ export class Recovery {
   yaw = 0;
   private readonly velocity: V3 = v3();
   private grounded = false;
+  /**
+   * When set, the rider walks only as the input says (W/S walk, A/D turn) and stands the bike up when
+   * the swing button is pressed within reach; otherwise they walk straight back on their own.
+   */
+  controlled = false;
+  /** A controlled rider is close enough to the bike to lift it. */
+  canLift = false;
   /** Bike pose at the start of the lift, and where the lift ends. */
   private liftFrom: RecoveryBikeTarget = { position: v3(), rotation: { x: 0, y: 0, z: 0, w: 1 } };
   private liftTo: RecoveryBikeTarget = { position: v3(), rotation: { x: 0, y: 0, z: 0, w: 1 } };
@@ -138,13 +152,16 @@ export class Recovery {
     world: RAPIER.World,
     bikeBody: RAPIER.RigidBody,
     ride: { yaw: number; height: number; fallback: V3 },
+    input?: InputCommand,
   ): boolean {
     this.ticks++;
+    this.canLift = false;
     switch (this.state) {
       case RIDER_STATE.THROWN: {
         this.fly(world, bikeBody);
         const still = this.grounded && Math.hypot(this.velocity.x, this.velocity.z) < 0.3;
-        if ((still && this.ticks >= THROWN_MIN) || this.ticks >= THROWN_MAX) this.enter(RIDER_STATE.DOWN);
+        if ((still && this.ticks >= THROWN_MIN) || this.ticks >= THROWN_MAX)
+          this.enter(RIDER_STATE.DOWN);
         break;
       }
       case RIDER_STATE.DOWN:
@@ -154,7 +171,11 @@ export class Recovery {
         if (this.ticks >= GETTING_UP) this.enter(RIDER_STATE.WALKING);
         break;
       case RIDER_STATE.WALKING: {
-        const target = this.besideBike(bikeBody, ride);
+        const target = this.besideBike(world, bikeBody, ride);
+        if (this.controlled) {
+          this.walkControlled(world, bikeBody, ride, target, input);
+          break;
+        }
         const dx = target.x - this.position.x;
         const dz = target.z - this.position.z;
         const d = Math.hypot(dx, dz);
@@ -185,6 +206,52 @@ export class Recovery {
     return false;
   }
 
+  /** One tick of walking under the player's control. */
+  private walkControlled(
+    world: RAPIER.World,
+    bikeBody: RAPIER.RigidBody,
+    ride: { yaw: number; height: number; fallback: V3 },
+    target: V3,
+    input: InputCommand | undefined,
+  ): void {
+    const throttle = input?.throttle ?? 0;
+    const brake = input?.brake ?? 0;
+    // Positive steer turns right; positive yaw turns left.
+    this.yaw -= (input?.steer ?? 0) * CONTROLLED_TURN_RATE * SIM_DT;
+    const speed = throttle * CONTROLLED_WALK_SPEED - brake * CONTROLLED_BACK_SPEED;
+    // Forward for yaw θ is (-sin θ, -cos θ).
+    const step = speed * SIM_DT;
+    if (Math.abs(step) > 1e-6) {
+      const dir = v3(
+        -Math.sin(this.yaw) * Math.sign(step),
+        0,
+        -Math.cos(this.yaw) * Math.sign(step),
+      );
+      const p = this.position;
+      const from = v3(p.x, p.y + WALL_CHECK_HEIGHT, p.z);
+      const hit = world.castRay(
+        new RAPIER.Ray(from, dir),
+        Math.abs(step) + 0.3,
+        true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        undefined,
+        bikeBody,
+      );
+      if (!hit) {
+        p.x += dir.x * Math.abs(step);
+        p.z += dir.z * Math.abs(step);
+        p.y = groundHeight(world, p, bikeBody) ?? p.y;
+      }
+    }
+    const t = bikeBody.translation();
+    this.canLift = Math.hypot(t.x - this.position.x, t.z - this.position.z) < LIFT_REACH;
+    if (this.canLift && input?.swing) {
+      Object.assign(this.position, target);
+      this.startLift(world, bikeBody, ride);
+    }
+  }
+
   /** Where the bike is held while the rider lifts and mounts it (null while it moves freely). */
   bikePose(): RecoveryBikeTarget | null {
     if (this.state === RIDER_STATE.LIFTING) {
@@ -204,7 +271,11 @@ export class Recovery {
     this.ticks = 0;
   }
 
-  private startLift(world: RAPIER.World, bikeBody: RAPIER.RigidBody, ride: { yaw: number; height: number; fallback: V3 }): void {
+  private startLift(
+    world: RAPIER.World,
+    bikeBody: RAPIER.RigidBody,
+    ride: { yaw: number; height: number; fallback: V3 },
+  ): void {
     const t = bikeBody.translation();
     const r = bikeBody.rotation();
     this.liftFrom = { position: v3(t.x, t.y, t.z), rotation: { x: r.x, y: r.y, z: r.z, w: r.w } };
@@ -215,10 +286,18 @@ export class Recovery {
   }
 
   /** The spot to the left of the bike (as it will stand), or the fallback if the bike is lost. */
-  private besideBike(bikeBody: RAPIER.RigidBody, ride: { yaw: number; fallback: V3 }): V3 {
+  private besideBike(
+    world: RAPIER.World,
+    bikeBody: RAPIER.RigidBody,
+    ride: { yaw: number; fallback: V3 },
+  ): V3 {
     const t = bikeBody.translation();
     let base = v3(t.x, this.position.y, t.z);
-    if (Math.hypot(t.x - ride.fallback.x, t.z - ride.fallback.z) > LOST_DISTANCE || t.y < ride.fallback.y - 10) {
+    const lost =
+      Math.hypot(t.x - ride.fallback.x, t.z - ride.fallback.z) > LOST_DISTANCE ||
+      t.y < ride.fallback.y - 10 ||
+      insideSolid(world, t);
+    if (lost) {
       // The bike went somewhere the rider can't follow: it is brought back to the last good spot.
       bikeBody.setTranslation(ride.fallback, true);
       bikeBody.setRotation(yawQuat(ride.yaw), true);
@@ -248,7 +327,15 @@ export class Recovery {
     if (horizontal > 1e-6) {
       const dir = { x: v.x / Math.hypot(v.x, v.z), y: 0, z: v.z / Math.hypot(v.x, v.z) };
       const from = v3(p.x, p.y + WALL_CHECK_HEIGHT, p.z);
-      const hit = world.castRay(new RAPIER.Ray(from, dir), horizontal + 0.3, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, bikeBody);
+      const hit = world.castRay(
+        new RAPIER.Ray(from, dir),
+        horizontal + 0.3,
+        true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        undefined,
+        bikeBody,
+      );
       if (hit) {
         v.x = 0;
         v.z = 0;
@@ -271,9 +358,36 @@ export class Recovery {
 }
 
 /** Height of the ground under `p` (searching from 1.5 m above it), ignoring the rider's own bike. */
+/**
+ * Whether a point is inside the level's solid geometry (a building block, a pole): a bike that came to
+ * rest there, pushed through a wall while tumbling, can't be reached on foot.
+ */
+function insideSolid(world: RAPIER.World, p: V3): boolean {
+  let inside = false;
+  world.intersectionsWithPoint(
+    p,
+    () => {
+      inside = true;
+      return false; // one is enough
+    },
+    RAPIER.QueryFilterFlags.EXCLUDE_SENSORS |
+      RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC |
+      RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC,
+  );
+  return inside;
+}
+
 function groundHeight(world: RAPIER.World, p: V3, bikeBody: RAPIER.RigidBody): number | null {
   const from = v3(p.x, p.y + 1.5, p.z);
-  const hit = world.castRay(new RAPIER.Ray(from, v3(0, -1, 0)), 6, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, bikeBody);
+  const hit = world.castRay(
+    new RAPIER.Ray(from, v3(0, -1, 0)),
+    6,
+    true,
+    RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+    undefined,
+    undefined,
+    bikeBody,
+  );
   return hit ? from.y - hit.timeOfImpact : null;
 }
 
@@ -284,7 +398,8 @@ export function headingOf(q: Quat): number {
 }
 
 const smoothstep = (t: number) => t * t * (3 - 2 * t);
-const lerp3 = (a: V3, b: V3, t: number): V3 => add(a, v3((b.x - a.x) * t, (b.y - a.y) * t, (b.z - a.z) * t));
+const lerp3 = (a: V3, b: V3, t: number): V3 =>
+  add(a, v3((b.x - a.x) * t, (b.y - a.y) * t, (b.z - a.z) * t));
 
 function slerp(a: Quat, b: Quat, t: number): Quat {
   let bx = b.x;
@@ -307,7 +422,12 @@ function slerp(a: Quat, b: Quat, t: number): Quat {
     ka = Math.sin((1 - t) * angle) / s;
     kb = Math.sin(t * angle) / s;
   }
-  const q = { x: a.x * ka + bx * kb, y: a.y * ka + by * kb, z: a.z * ka + bz * kb, w: a.w * ka + bw * kb };
+  const q = {
+    x: a.x * ka + bx * kb,
+    y: a.y * ka + by * kb,
+    z: a.z * ka + bz * kb,
+    w: a.w * ka + bw * kb,
+  };
   const n = Math.hypot(q.x, q.y, q.z, q.w);
   return { x: q.x / n, y: q.y / n, z: q.z / n, w: q.w / n };
 }

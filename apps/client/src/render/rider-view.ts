@@ -18,6 +18,8 @@ import {
 } from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { assetRoot, instantiate, LodSwitch } from './assets';
+import { ChainRope } from './chain-rope';
+import { type Crew, crewTexture } from './crews';
 
 /** What the sim says the rider is doing (see RIDER_STATE and SNAPSHOT.RIDER_*). */
 export interface RiderPose {
@@ -37,31 +39,43 @@ export interface RiderPose {
 /** Weapon models by weapon id (none for the bare hand). */
 export type WeaponModels = ReadonlyMap<string, GLTF>;
 
-/** Swing clips made additive once per rider model, so they play over any seated pose. */
+/** Swing and kick clips made additive once per rider model, so they play over any seated pose. */
 const additiveSwings = new WeakMap<GLTF, AnimationClip[]>();
 
 function swingClips(gltf: GLTF): AnimationClip[] {
   let clips = additiveSwings.get(gltf);
   if (!clips) {
     clips = gltf.animations
-      .filter((c) => c.name.startsWith('swing_'))
+      .filter((c) => c.name.startsWith('swing_') || c.name.startsWith('kick_'))
       .map((c) => AnimationUtils.makeClipAdditive(c.clone(), 0));
     additiveSwings.set(gltf, clips);
   }
   return clips;
 }
 
-/** Speed the walk clip was authored at, m/s, and the sim's walking speed back to the bike. */
+/**
+ * Speeds the walk and run clips were authored at, m/s. Below STAND_PACE the rider just stands; above
+ * RUN_PACE they run.
+ */
 const WALK_CLIP_SPEED = 1.3;
-const WALK_SPEED = 2.2;
-/** A tumbling body turns over about once per this many metres. */
-const TUMBLE_METRES = 2.2;
+const RUN_CLIP_SPEED = 5.5;
+const STAND_PACE = 0.25;
+const RUN_PACE = 3;
+/** Sim time the THROWN phase's 0..1 spans (its longest), seconds, to play the bail clip in real time. */
+const THROWN_CLIP_SPAN_SEC = 3;
+/** A sliding body rocks up to this far (rad) between side and back, about once per few metres. */
+const SLIDE_ROCK = 0.35;
+const SLIDE_ROCK_PER_METRE = 1.6;
+/** Sliding speed at which the rocking is fullest, m/s. */
+const SLIDE_ROCK_SPEED = 8;
 
 const Y = new Vector3(0, 1, 0);
 const FORWARD = new Vector3(0, 0, -1);
 const qYaw = new Quaternion();
 const qRoll = new Quaternion();
 const seatPos = new Vector3();
+const gripPos = new Vector3();
+const gripDir = new Vector3();
 const seatRot = new Quaternion();
 const seatScale = new Vector3();
 
@@ -76,30 +90,38 @@ export class RiderView {
   private readonly mixer: AnimationMixer;
   private readonly actions = new Map<string, AnimationAction>();
   private readonly lod: LodSwitch;
+  /** Roll of the sliding body about its travel direction, rad. */
   private tumble = 0;
+  /** Metres slid since thrown. */
+  private slid = 0;
+  /** Smoothed walking speed, m/s. */
+  private pace = 0;
   private readonly lastPos = new Vector3();
   private readonly hands: Record<'L' | 'R', Object3D | undefined>;
   private weaponId = -1;
   private weapon: Object3D | undefined;
   /** The hand the weapon model is attached to, or null when it needs attaching. */
   private hand: 'L' | 'R' | null = null;
+  /** The simulated chain, while holding one. */
+  private rope: ChainRope | undefined;
 
   constructor(
     gltf: GLTF,
     outfit: number,
     private readonly seatPose: SeatPose,
     private readonly weapons: WeaponModels = new Map(),
+    crew?: Crew,
   ) {
     const model = assetRoot(instantiate(gltf));
     // The model keeps its own facing rotation; the root carries the placement.
     model.position.set(0, 0, 0);
     this.root.add(model);
     this.root.name = 'rider';
-    dressRider(model, outfit);
+    dressRider(model, outfit, crew);
     this.lod = new LodSwitch(model);
     this.mixer = new AnimationMixer(model);
     for (const clip of gltf.animations) {
-      if (!clip.name.startsWith('swing_')) this.actions.set(clip.name, this.mixer.clipAction(clip));
+      if (!clip.name.startsWith('swing_') && !clip.name.startsWith('kick_')) this.actions.set(clip.name, this.mixer.clipAction(clip));
     }
     for (const clip of swingClips(gltf)) {
       const action = this.mixer.clipAction(clip);
@@ -125,6 +147,13 @@ export class RiderView {
       });
       this.weapon?.position.set(0, 0, 0);
       this.hand = null;
+      // A chain's links are simulated (ChainRope); the model keeps only the wrap round the fist.
+      this.rope?.mesh.removeFromParent();
+      this.rope = def.id === 'chain' && this.weapon ? new ChainRope() : undefined;
+      if (this.rope)
+        this.weapon?.traverse((n) => {
+          if (n instanceof Mesh && (n.material as Material).name === 'M_chain_steel') n.visible = false;
+        });
     }
     const hand = side < 0 ? 'L' : 'R';
     if (this.weapon && hand !== this.hand) {
@@ -134,6 +163,29 @@ export class RiderView {
   }
 
   update(pose: RiderPose, seat: Object3D, dt: number, cameraDistance: number): void {
+    this.animate(pose, seat, dt, cameraDistance);
+    // Wind-up and follow-through draw the chain partly out, the strike (SWING 2) all the way.
+    const swinging = pose.state === RIDER_STATE.RIDING ? pose.swingPhase : 0;
+    this.swingChain(dt, swinging === 2 ? 1 : swinging === 1 || swinging === 3 ? 0.55 : 0);
+  }
+
+  /** A held chain hangs loose: simulated from the fist, in the scene, while the rider is drawn. */
+  private swingChain(dt: number, taut: number): void {
+    const socket = this.hand ? this.hands[this.hand] : undefined;
+    const holding = this.rope !== undefined && socket != null && this.root.visible && this.root.parent;
+    if (!holding) {
+      this.rope?.mesh.removeFromParent();
+      return;
+    }
+    if (this.rope!.mesh.parent !== this.root.parent) this.root.parent!.add(this.rope!.mesh);
+    this.root.updateMatrixWorld(true);
+    socket.getWorldPosition(gripPos);
+    // Laid out along the weapon's +Z (out of the thumb side) when it first appears.
+    gripDir.set(0, 0, 1).transformDirection(socket.matrixWorld);
+    this.rope!.step(dt, gripPos, gripDir, taut);
+  }
+
+  private animate(pose: RiderPose, seat: Object3D, dt: number, cameraDistance: number): void {
     this.lod.update(cameraDistance);
     seat.matrixWorld.decompose(seatPos, seatRot, seatScale);
     qYaw.setFromAxisAngle(Y, pose.yaw);
@@ -147,7 +199,8 @@ export class RiderView {
       const clips: [string, number, number | null][] = [[this.seatPose, 1, 0]];
       // Wind-up, active and follow-through (SWING 1..3) play the swing over the seated pose.
       if (pose.swingPhase >= 1 && pose.swingPhase <= 3) {
-        const name = pose.swingSide < 0 ? 'swing_L' : 'swing_R';
+        const move = getWeapon(WEAPON_IDS[pose.weapon] ?? 'hand').move;
+        const name = `${move}_${pose.swingSide < 0 ? 'L' : 'R'}`;
         clips.push([name, 1, pose.swingProgress * this.duration(name)]);
       }
       this.play(clips, dt);
@@ -170,26 +223,38 @@ export class RiderView {
       return;
     }
 
+    // Walking pace from how far the feet moved: the player may stop, back up or turn on the spot.
+    const pace = dt > 0 ? this.lastPos.distanceTo(pose.position) / dt : 0;
+    this.pace += (pace - this.pace) * Math.min(1, dt * 10);
     this.root.position.copy(pose.position);
     if (state === RIDER_STATE.THROWN) {
-      // Roll over and over along the way the body slides.
-      this.tumble += (this.lastPos.distanceTo(pose.position) / TUMBLE_METRES) * Math.PI * 2;
-    } else if (state === RIDER_STATE.DOWN) {
-      // Come to rest lying on the side the clip lies on.
-      const rest = Math.round(this.tumble / (Math.PI * 2)) * Math.PI * 2;
-      this.tumble += (rest - this.tumble) * Math.min(1, dt * 8);
+      // Thrown off and sliding on the side: the body rocks a little between side and back as it
+      // scrapes along, and the rocking dies away with the speed. It never rolls right over.
+      this.slid += this.lastPos.distanceTo(pose.position);
+      const rock = Math.min(1, pace / SLIDE_ROCK_SPEED) * SLIDE_ROCK;
+      this.tumble += (rock * Math.sin(this.slid * SLIDE_ROCK_PER_METRE) - this.tumble) * Math.min(1, dt * 6);
     } else {
-      this.tumble = 0;
+      this.slid = 0;
+      this.tumble += (0 - this.tumble) * Math.min(1, dt * 6);
     }
     this.lastPos.copy(pose.position);
     qRoll.setFromAxisAngle(FORWARD, this.tumble);
     this.root.quaternion.copy(qYaw).multiply(qRoll);
 
-    if (state === RIDER_STATE.THROWN || state === RIDER_STATE.DOWN) this.play([['down', 1, 0]], dt);
+    if (state === RIDER_STATE.THROWN) {
+      // The bail: from the seat to lying on the side over the clip's length, then lying as it slides.
+      const t = phase * THROWN_CLIP_SPAN_SEC;
+      if (t < this.duration('fall')) this.play([['fall', 1, t]], dt);
+      else this.play([['down', 1, 0]], dt);
+    } else if (state === RIDER_STATE.DOWN) this.play([['down', 1, 0]], dt);
     else if (state === RIDER_STATE.GETTING_UP)
       this.play([['getup', 1, phase * this.duration('getup')]], dt);
-    else if (state === RIDER_STATE.WALKING)
-      this.play([['walk', 1, null]], dt * (WALK_SPEED / WALK_CLIP_SPEED));
+    else if (state === RIDER_STATE.WALKING) {
+      if (this.pace < STAND_PACE) this.play([['getup', 1, this.duration('getup')]], dt); // standing
+      else if (this.pace < RUN_PACE || !this.actions.has('run'))
+        this.play([['walk', 1, null]], dt * (this.pace / WALK_CLIP_SPEED));
+      else this.play([['run', 1, null]], dt * (this.pace / RUN_CLIP_SPEED));
+    }
     else if (state === RIDER_STATE.LIFTING)
       this.play([['lift', 1, phase * this.duration('lift')]], dt);
   }
@@ -221,16 +286,14 @@ export class RiderView {
   }
 }
 
-interface Outfit {
-  jacket: number[];
-  pants: number[];
-  gloves: number[];
-  boots: number[];
-  helmet: number[];
-}
+/** Outfit palette: linear RGB per material slot (`M_<slot>`). */
+type Outfit = Record<string, number[] | undefined>;
 
-/** Gives this rider its own copies of the outfit materials, coloured from the model's outfit presets. */
-export function dressRider(rider: Object3D, outfit: number): void {
+/**
+ * Gives this rider its own copies of the outfit materials, coloured from the model's outfit presets,
+ * and puts the crew's badge on its crew decals (patch, helmet sides) or tattoo.
+ */
+export function dressRider(rider: Object3D, outfit: number, crew?: Crew): void {
   const outfits = (rider.userData['outfits'] as Outfit[] | undefined) ?? [];
   const preset = outfits.length ? outfits[outfit % outfits.length] : undefined;
   const copies = new Map<Material, Material>();
@@ -244,10 +307,19 @@ export function dressRider(rider: Object3D, outfit: number): void {
     let copy = copies.get(mat);
     if (!copy) {
       copy = mat.clone();
-      const slot = mat.name.replace(/^M_/, '') as keyof Outfit;
+      const slot = mat.name.replace(/^M_/, '');
       const rgb = preset[slot];
       if (rgb && copy instanceof MeshStandardMaterial)
         copy.color = new Color().setRGB(rgb[0]!, rgb[1]!, rgb[2]!);
+      if (slot.startsWith('crew_') && copy instanceof MeshStandardMaterial) {
+        if (crew) {
+          const tattoo = slot === 'crew_tattoo';
+          copy.map = crewTexture(crew, tattoo ? 'tattoo' : 'badge');
+          copy.color.set(0xffffff);
+          // The badge is round and the tattoo is ink on skin: drop what lies outside them.
+          copy.alphaTest = 0.4;
+        } else copy.visible = false;
+      }
       copies.set(mat, copy);
     }
     n.material = copy;

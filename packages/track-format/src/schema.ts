@@ -5,7 +5,11 @@ import { z } from 'zod';
  * Every position is in game space: metres, +Y up, a yaw of 0 faces -Z, positive yaw turns left
  * (counter-clockwise seen from above), the same as a rider's yaw in the sim.
  */
-export const FORMAT_VERSION = 1;
+/**
+ * Version 2 adds the street network (branches, side streets, junctions, open and linked lanes).
+ * Version 1 files still load: they read as a network with only the main route.
+ */
+export const FORMAT_VERSION = 2;
 export const SPAWN_SLOTS = 8;
 
 const finite = z.number().finite();
@@ -38,15 +42,73 @@ const box = z.object({
   knockable: z.boolean().optional(),
 });
 
+/** Kinds of street, for building and for how riders and agents use them. */
+export const streetKinds = ['street', 'alley', 'plaza', 'tunnel', 'bridge'] as const;
+export type StreetKind = (typeof streetKinds)[number];
+
+/**
+ * Another way between two places on the main route: it leaves the route at main-route distance
+ * `from` and joins it again at `to`, both measured along `centerline` from its first point. A lap
+ * is measured along the main route, so a rider on a branch counts as being in between.
+ */
+const branch = z.object({
+  id: z.string(),
+  kind: z.enum(streetKinds),
+  /** Along the branch's own driving direction, from where it leaves the route to where it rejoins. */
+  points: polyline,
+  /** Kerb-to-centre distance, metres. */
+  halfWidth: z.number().positive(),
+  /** The line a fast rider follows along it; for bots. Same direction as `points`. */
+  racingLine: polyline,
+  from: z.number().nonnegative(),
+  to: z.number().nonnegative(),
+});
+
+/** A street off the route that does not rejoin it: scenery, cross traffic and walkers only. */
+const sideStreet = z.object({
+  id: z.string(),
+  kind: z.enum(streetKinds),
+  points: polyline,
+  halfWidth: z.number().positive(),
+});
+
+/** Where streets meet; a junction with `signal` has traffic lights. */
+const junction = z.object({
+  id: z.string(),
+  position: vec3,
+  /** Ids of the paths that meet here: 'route', branch ids or side-street ids. */
+  paths: z.array(z.string()).min(2),
+  /** Traffic-light cycle, seconds: green, amber and all-red per phase; `offset` shifts it in time. */
+  signal: z
+    .object({
+      green: z.number().positive(),
+      amber: z.number().positive(),
+      allRed: z.number().nonnegative(),
+      offset: finite,
+    })
+    .optional(),
+});
+
 export const trackSchema = z.object({
-  version: z.literal(FORMAT_VERSION),
+  /** Version 1 files are read as version 2. */
+  version: z
+    .union([z.literal(1), z.literal(FORMAT_VERSION)])
+    .transform((): typeof FORMAT_VERSION => FORMAT_VERSION),
   id: z.string().regex(/^[a-z0-9-]+$/),
   name: z.string().min(1),
   laps: z.number().int().positive(),
   /** Centre-line length, metres. */
   length: z.number().positive(),
-  /** Closed loop along the road centre, in driving order; the last point joins back to the first. */
+  /**
+   * The main route: a closed loop along the road centre, in driving order; the last point joins back
+   * to the first. Laps, gates, the grid and positions are measured along it.
+   */
   centerline: polyline.min(3),
+  /** Other ways round parts of the route (forks, alleys, cuts across a square). */
+  branches: z.array(branch).default([]),
+  /** Streets off the route. */
+  sideStreets: z.array(sideStreet).default([]),
+  junctions: z.array(junction).default([]),
   /** Kerb-to-centre distance of the road, metres (riders stay within it); 4 when missing. */
   roadHalfWidth: z.number().positive().optional(),
   /** Closed loop a fast rider follows; for bots. */
@@ -64,9 +126,15 @@ export const trackSchema = z.object({
         points: polyline,
         /** m/s */
         speedLimit: z.number().positive(),
+        /** A loop (version 1 lanes always are); an open lane ends where it hands over to `next`. */
+        closed: z.boolean().default(true),
+        /** Lanes a vehicle can carry on into at this lane's end, through a junction. */
+        next: z.array(z.string()).default([]),
       }),
     )
     .min(1),
+  /** Open squares, as outline polygons: pedestrians wander inside them. */
+  plazas: z.array(z.object({ id: z.string(), points: polyline.min(3) })).default([]),
   /** Walking paths (closed loops or open runs) for pedestrians and joggers. */
   sidewalks: z.array(z.object({ id: z.string(), points: polyline, closed: z.boolean() })),
   /** Places where pedestrians cross the road, from one sidewalk to the other. */
@@ -132,11 +200,18 @@ export const trackSchema = z.object({
   }),
 });
 
-export type TrackMeta = z.infer<typeof trackSchema>;
+/** A track as the game uses it (defaults filled in). */
+export type TrackMeta = z.output<typeof trackSchema>;
+/** A track as stored in `track.json` (network fields optional). */
+export type TrackInput = z.input<typeof trackSchema>;
+export type TrackBranch = TrackMeta['branches'][number];
+export type TrackSideStreet = TrackMeta['sideStreets'][number];
+export type TrackJunction = TrackMeta['junctions'][number];
 export type TrackChunk = TrackMeta['render']['chunks'][number];
 export type TrackProp = TrackMeta['render']['props'][number];
 export type TrackLane = TrackMeta['lanes'][number];
 export type TrackSidewalk = TrackMeta['sidewalks'][number];
+export type TrackPlaza = TrackMeta['plazas'][number];
 export type TrackTrimesh = TrackMeta['collision']['trimeshes'][number];
 export type TrackBox = TrackMeta['collision']['boxes'][number];
 export type TrackPose = z.infer<typeof pose>;

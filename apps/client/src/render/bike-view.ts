@@ -3,6 +3,7 @@ import { MOUNT_Y, SNAPSHOT, SNAPSHOT_STRIDE, type SimSnapshot } from '@street-ra
 import {
   BoxGeometry,
   CylinderGeometry,
+  Euler,
   Group,
   Mesh,
   MeshStandardMaterial,
@@ -14,8 +15,10 @@ import {
   type Material,
   type Object3D,
 } from 'three';
+import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { assetRoot, instantiate, LodSwitch } from './assets';
+import { type Crew, crewTexture } from './crews';
 import { applyInterpolatedPose, lerpField } from './interpolate';
 import { RiderView, type RiderPose, type WeaponModels } from './rider-view';
 
@@ -38,6 +41,10 @@ export interface BikeModels {
   outfit?: number;
   /** Weapon models by weapon id. */
   weapons?: WeaponModels;
+  /** A police bike: a flashing red and blue light bar. */
+  police?: boolean;
+  /** The rider's crew: its badge goes on the rider and on both sides of the bike's tank. */
+  crew?: Crew | undefined;
 }
 
 /** Physics state a bike's moving parts follow. Angles in radians, compressions in metres. */
@@ -68,6 +75,7 @@ export class BikeView {
   private readonly parts: BikeParts;
   private readonly pose: PartsPose = { fork: 0, spin: 0, compressionFront: 0, compressionRear: 0 };
   private readonly worldPos = new Vector3();
+  private readonly lights: PoliceLights | undefined;
   private readonly ridingPose: RiderPose = {
     state: 0,
     phase: 0,
@@ -79,6 +87,9 @@ export class BikeView {
     swingProgress: 1,
   };
 
+  /** Extra visual lean from a blow (radians, positive right) and its rate. */
+  private recoil = 0;
+  private recoilRate = 0;
   constructor(
     private readonly index: number,
     stats: BikeStats,
@@ -94,10 +105,11 @@ export class BikeView {
     this.root.add(this.lean);
     this.lean.position.y = groundY;
     this.parts = models.bike
-      ? new ModelParts(this.lean, stats, model, color, models.bike)
+      ? new ModelParts(this.lean, stats, model, color, models.bike, models.crew)
       : new PlaceholderParts(this.lean, groundY, stats, model, color, !models.rider);
+    if (models.police) this.lights = new PoliceLights(this.lean, this.parts.seat);
     if (models.rider)
-      this.rider = new RiderView(models.rider, models.outfit ?? 0, model.seatPose, models.weapons);
+      this.rider = new RiderView(models.rider, models.outfit ?? 0, model.seatPose, models.weapons, models.crew);
   }
 
   /** The objects to add to the scene. */
@@ -107,9 +119,15 @@ export class BikeView {
 
   update(prev: SimSnapshot, curr: SimSnapshot, alpha: number): void {
     const i = this.index;
+    // A parked police bike is off the course; on the tick it arrives there is nothing to blend from.
+    const here = (s: SimSnapshot) => (s.riders[i * SNAPSHOT_STRIDE + SNAPSHOT.PRESENT] ?? 1) > 0.5;
+    const present = here(prev) && here(curr);
+    this.root.visible = present;
+    if (this.rider) this.rider.root.visible = present;
+    if (!present) return;
     applyInterpolatedPose(prev, curr, alpha, i, this.root);
     // Positive lean = right; rolling right about the forward (-Z) axis is a negative Z rotation.
-    this.lean.rotation.z = -lerpField(prev, curr, alpha, i, SNAPSHOT.LEAN);
+    this.lean.rotation.z = -(lerpField(prev, curr, alpha, i, SNAPSHOT.LEAN) + this.recoil);
     this.pose.fork = lerpField(prev, curr, alpha, i, SNAPSHOT.FORK);
     this.pose.spin = lerpField(prev, curr, alpha, i, SNAPSHOT.WHEEL_ANGLE);
     this.pose.compressionFront = lerpField(prev, curr, alpha, i, SNAPSHOT.COMPRESSION_FRONT);
@@ -140,11 +158,24 @@ export class BikeView {
     }
   }
 
+  /**
+   * Rocks the bike and rider on a blow: `roll` in radians of lean velocity, positive to the right. The
+   * look only (the sim's shove moves the bike); it swings out and settles back in about a second.
+   */
+  knock(roll: number): void {
+    this.recoilRate += roll;
+  }
+
   /** Per-frame work independent of the sim: rider animation and level of detail. */
   tick(dt: number, camera: Object3D): void {
+    // Recoil: a damped spring on the extra lean.
+    const step = Math.min(dt, 1 / 30);
+    this.recoilRate += (-RECOIL_STIFFNESS * this.recoil - RECOIL_DAMPING * this.recoilRate) * step;
+    this.recoil += this.recoilRate * step;
     this.root.getWorldPosition(this.worldPos);
     const distance = this.worldPos.distanceTo(camera.position);
     this.parts.tick(dt, distance);
+    this.lights?.tick(dt);
     this.root.updateMatrixWorld(true);
     this.rider?.update(this.ridingPose, this.parts.seat, dt, distance);
   }
@@ -152,6 +183,63 @@ export class BikeView {
 
 const Y = new Vector3(0, 1, 0);
 const X = new Vector3(1, 0, 0);
+
+/** Recoil spring on a blow: about 1.4 Hz, settled within a second. */
+const RECOIL_STIFFNESS = 80;
+const RECOIL_DAMPING = 7;
+
+/** Strobe pattern: seconds per half cycle (red, then blue), each flashing twice. */
+const STROBE_HALF_SEC = 0.36;
+
+/**
+ * Police light bar on a short mast behind the seat, and a blue strobe pair low at the front. Red
+ * and blue alternate, each double-flashing, like a patrol bike's.
+ */
+class PoliceLights {
+  private readonly red: MeshStandardMaterial;
+  private readonly blue: MeshStandardMaterial;
+  private time = 0;
+
+  constructor(parent: Object3D, seat: Object3D) {
+    const emissive = (color: number) =>
+      new MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0, roughness: 0.3 });
+    this.red = emissive(0xff1a1a);
+    this.blue = emissive(0x1a4dff);
+    const dark = new MeshStandardMaterial({ color: 0x111111, roughness: 0.5 });
+    // `parent` has the ground at y = 0; lights sit relative to the seat.
+    const at = new Vector3();
+    seat.updateWorldMatrix(true, false);
+    parent.updateWorldMatrix(true, false);
+    parent.worldToLocal(seat.getWorldPosition(at));
+    const bar = new Group();
+    bar.position.set(0, at.y + 0.38, at.z + 0.42);
+    const mast = new Mesh(new CylinderGeometry(0.012, 0.012, 0.36, 8), dark);
+    mast.position.y = -0.18;
+    const base = new Mesh(new BoxGeometry(0.34, 0.03, 0.07), dark);
+    const left = new Mesh(new BoxGeometry(0.15, 0.06, 0.06), this.red);
+    left.position.set(-0.085, 0.045, 0);
+    const right = new Mesh(new BoxGeometry(0.15, 0.06, 0.06), this.blue);
+    right.position.set(0.085, 0.045, 0);
+    bar.add(mast, base, left, right);
+    parent.add(bar);
+    // Front strobes either side of the fork, below the headlamp.
+    for (const x of [-0.12, 0.12]) {
+      const strobe = new Mesh(new BoxGeometry(0.05, 0.035, 0.03), x < 0 ? this.red : this.blue);
+      strobe.position.set(x, 0.72, at.z - 1.05);
+      parent.add(strobe);
+    }
+  }
+
+  tick(dt: number): void {
+    this.time = (this.time + dt) % (STROBE_HALF_SEC * 2);
+    const redHalf = this.time < STROBE_HALF_SEC;
+    const t = (this.time % STROBE_HALF_SEC) / STROBE_HALF_SEC;
+    // Two flashes in each half: on for 0-0.3 and 0.45-0.75.
+    const on = t < 0.3 || (t > 0.45 && t < 0.75) ? 6 : 0;
+    this.red.emissiveIntensity = redHalf ? on : 0;
+    this.blue.emissiveIntensity = redHalf ? 0 : on;
+  }
+}
 
 /** Drives the named nodes of a Blender bike (docs/art-guide.md) and seats the rider model on it. */
 class ModelParts implements BikeParts {
@@ -177,6 +265,7 @@ class ModelParts implements BikeParts {
     model: BikeModel,
     color: ColorRepresentation,
     bikeGltf: GLTF,
+    crew?: Crew,
   ) {
     const scene = instantiate(bikeGltf);
     const root = assetRoot(scene);
@@ -219,9 +308,9 @@ class ModelParts implements BikeParts {
         n.material = paint;
       }
     });
-    this.lods.push(new LodSwitch(root));
-
     this.seat = node('socket_seat');
+    if (crew) tankBadges(root, this.seat, crew);
+    this.lods.push(new LodSwitch(root));
   }
 
   pose(p: PartsPose): void {
@@ -356,4 +445,59 @@ function wheelMesh(radius: number): Mesh {
   wheel.add(hub, spoke);
   wheel.castShadow = true;
   return wheel;
+}
+
+/**
+ * Puts the crew badge on both sides of the tank: decals projected sideways onto the painted body just
+ * in front of the seat (the tank on most bikes, the side panel on scooters).
+ */
+function tankBadges(root: Object3D, seat: Object3D, crew: Crew): void {
+  root.updateMatrixWorld(true);
+  const body = root.getObjectByName('body_lod0');
+  const paint: Mesh[] = [];
+  body?.traverse((n) => {
+    if (n instanceof Mesh && (n.material as Material).name === 'M_paint') paint.push(n);
+  });
+  if (paint.length === 0) return;
+  const seatAt = seat.getWorldPosition(new Vector3());
+  // Painted points from 5 to 55 cm in front of the seat (forward is -Z) and no lower than 20 cm below it.
+  const pts: Vector3[] = [];
+  const v = new Vector3();
+  for (const m of paint) {
+    const pos = m.geometry.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+      const ahead = seatAt.z - v.z;
+      if (ahead > 0.05 && ahead < 0.55 && v.y > seatAt.y - 0.2) pts.push(v.clone());
+    }
+  }
+  if (pts.length < 12) return;
+  const centre = pts.reduce((a, p) => a.add(p), new Vector3()).divideScalar(pts.length);
+  const material = new MeshStandardMaterial({
+    map: crewTexture(crew, 'badge', true),
+    roughness: 0.3,
+    metalness: 0.1,
+    alphaTest: 0.4,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    depthWrite: false,
+  });
+  for (const side of [1, -1]) {
+    // The widest point on this side, at the height of the middle of the tank.
+    const band = pts.filter((p) => Math.abs(p.y - centre.y) < 0.06 && Math.sign(p.x - centre.x) === side);
+    if (band.length === 0) continue;
+    const edge = band.reduce((a, p) => (side * p.x > side * a.x ? p : a));
+    const at = new Vector3(edge.x, centre.y, (edge.z + centre.z) / 2);
+    // Projects inward from this side; the badge reads upright with forward on the viewer's right.
+    const orientation = new Euler(0, (side * Math.PI) / 2, 0);
+    for (const m of paint) {
+      const geometry = new DecalGeometry(m, at, orientation, new Vector3(0.17, 0.17, 0.14));
+      if (geometry.getAttribute('position').count === 0) continue;
+      geometry.applyMatrix4(m.matrixWorld.clone().invert());
+      const decal = new Mesh(geometry, material);
+      decal.name = `crew_badge_${side > 0 ? 'L' : 'R'}`;
+      decal.renderOrder = 1;
+      m.add(decal);
+    }
+  }
 }

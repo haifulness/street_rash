@@ -21,6 +21,7 @@ export {
   KIND as AGENT_KIND_SPECS,
 } from './ambient/kinds';
 export type { AgentKind } from './ambient/kinds';
+export { SIGNAL, Signals, type Signal } from './ambient/signals';
 export { MAX_HEALTH, type CombatEvent } from './combat/combat';
 export { SWING, type SwingPhase } from './combat/swing';
 export { swingSide, type Side } from './combat/target-side';
@@ -33,5 +34,12 @@ export {
   type RacePhase,
   type RaceResult,
 } from './race/race';
-export { Bots, type BotOptions } from './ai/bots';
-export { personalityFor, ROSTER, type Difficulty, type Personality } from './ai/personalities';
+export { Bots, type BotMode, type BotOptions } from './ai/bots';
+export { COP_PHASE, POLICE, type CopPhase, type PoliceEvent } from './police/police';
+export {
+  personalityFor,
+  POLICE_PERSONALITY,
+  ROSTER,
+  type Difficulty,
+  type Personality,
+} from './ai/personalities';

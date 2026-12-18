@@ -117,7 +117,7 @@ export class AgentView {
       load('vehicles/car_sedan.glb'),
       load('vehicles/car_truck.glb'),
       load('bikes/sparrow-110.glb'),
-      load('riders/rider.glb'),
+      load('riders/rider_tee.glb'),
       load('agents/agent_pedestrian.glb'),
       load('agents/agent_jogger.glb'),
       load('agents/agent_dog.glb'),
@@ -195,10 +195,12 @@ export class AgentView {
     root.visible = true;
     root.position.set(x, y, z);
     root.rotation.set(0, yaw, 0);
-    // Knocked people and animals lie on their side.
-    if (state === AGENT_STATE.KNOCKED && !['car', 'truck', 'scooter'].includes(pool.kind)) {
-      root.rotation.set(0, yaw, Math.PI / 2, 'YXZ');
-      root.position.y += AGENT_KIND_SPECS[pool.kind].half[0];
+    // Knocked people and animals topple onto their side, lie there, then push themselves back up.
+    const down = state === AGENT_STATE.KNOCKED && !['car', 'truck', 'scooter'].includes(pool.kind);
+    if (down) {
+      const tip = knockedTilt(a[o + AGENT.KNOCKED]!);
+      root.rotation.set(0, yaw, (Math.PI / 2) * tip, 'YXZ');
+      root.position.y += AGENT_KIND_SPECS[pool.kind].half[0] * Math.sin((Math.PI / 2) * tip);
     }
     const d = Math.hypot(x - camX, z - camZ);
     for (const lod of slot.lod) lod.update(d);
@@ -217,7 +219,8 @@ export class AgentView {
         slot.playing = action;
       }
       if (action) action.timeScale = pick.speed ? Math.max(0.3, speed / pick.speed) : 1;
-      slot.mixer.update(state === AGENT_STATE.KNOCKED ? 0 : dt);
+      // Frozen while lying; the walk cycle runs on as they get up, so their legs move.
+      slot.mixer.update(down && knockedTilt(a[o + AGENT.KNOCKED]!) > 0.6 ? 0 : dt);
     }
   }
 
@@ -276,4 +279,17 @@ export class AgentView {
     }
     return { root, lod, mixer, actions, agent: -1, wheels, spin: index };
   }
+}
+
+/**
+ * How far over a knocked person or animal is (0 standing, 1 flat on their side) at `t` through being
+ * down: they go over fast (first 12%), lie still, then get back up over the last 30%, with a pause on an
+ * elbow halfway.
+ */
+export function knockedTilt(t: number): number {
+  if (t < 0.12) return Math.sin(((t / 0.12) * Math.PI) / 2);
+  if (t < 0.7) return 1;
+  const u = (t - 0.7) / 0.3;
+  const eased = u < 0.4 ? (u / 0.4) * 0.5 : u < 0.6 ? 0.5 : 0.5 + ((u - 0.6) / 0.4) * 0.5;
+  return 1 - eased * eased * (3 - 2 * eased);
 }

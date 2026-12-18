@@ -1,5 +1,12 @@
 import { SIM_HZ } from '@street-rash/shared';
-import { Path, type TrackMeta } from '@street-rash/track-format';
+import {
+  MAIN_ROUTE,
+  MAX_RISE,
+  RouteNetwork,
+  type Path,
+  type RoutePosition,
+  type TrackMeta,
+} from '@street-rash/track-format';
 
 /** Where the race is: grid countdown, racing, or over (everyone finished or time ran out). */
 export const RACE_PHASE = { COUNTDOWN: 0, RACING: 1, OVER: 2 } as const;
@@ -24,6 +31,7 @@ const RESET_CLEARANCE = 2.5;
 /** What the race needs to know about a rider each tick. */
 export interface RacerView {
   x: number;
+  y: number;
   z: number;
   /** Ground velocity. */
   vx: number;
@@ -34,6 +42,7 @@ export interface RacerView {
 
 interface Gate {
   x: number;
+  y: number;
   z: number;
   /** Unit vector along the gate (to the right of travel). */
   ax: number;
@@ -46,8 +55,10 @@ interface Gate {
 export interface Racer {
   /** Gates crossed in order, counting the start line on the first crossing. */
   gates: number;
-  /** Centre-line distance of the rider's last position. */
+  /** Main-route distance of the rider's last position (on a branch, the equivalent distance). */
   s: number;
+  /** Where the rider was last on the street network. */
+  pos: RoutePosition | null;
   finishTick: number | null;
   /** Ticks at each crossing of the start/finish line after the start. */
   lapTicks: number[];
@@ -100,12 +111,15 @@ export interface ResetRequest {
  * Race rules on a track: countdown, laps by ordered checkpoint gates, live positions, finish and
  * results, and putting stuck or wrong-way riders back on the course. Pure bookkeeping: the sim feeds
  * rider positions in and applies the resets it asks for.
+ *
+ * Distances are along the main route. A rider on a branch (another way round part of the route) is
+ * measured at the equivalent main-route distance, so positions are fair whichever way riders go;
+ * gates are only on the shared route (the track format checks it), so every way passes them all.
  */
 export class Race {
   readonly laps: number;
+  readonly network: RouteNetwork;
   readonly centerline: Path;
-  /** How far either side of the centre line a rider may be put back, metres. */
-  private readonly roadHalf: number;
   private readonly gates: Gate[];
   /** Course distance from the start line to each gate, and from each gate to the next. */
   private readonly gateFrom: number[];
@@ -119,18 +133,20 @@ export class Race {
 
   constructor(track: TrackMeta, riders: number) {
     this.laps = track.laps;
-    this.centerline = new Path(track.centerline, true);
-    this.roadHalf = (track.roadHalfWidth ?? 4) - 0.5;
+    this.network = new RouteNetwork(track);
+    this.centerline = this.network.main;
     this.gates = track.checkpoints.map((c) => {
-      const [x, , z] = c.position;
+      const [x, y, z] = c.position;
+      const on = this.centerline.project3(x, y, z, { maxRise: MAX_RISE });
       // Right of travel for yaw θ is (cos θ, -sin θ).
       return {
         x,
+        y,
         z,
         ax: Math.cos(c.yaw),
         az: -Math.sin(c.yaw),
         halfWidth: c.halfWidth,
-        s: this.centerline.project(x, z).s,
+        s: Number.isFinite(on.distanceSq) ? on.s : this.centerline.project(x, z).s,
       };
     });
     const L = this.centerline.length;
@@ -142,6 +158,7 @@ export class Race {
     this.racers = Array.from({ length: riders }, () => ({
       gates: 0,
       s: 0,
+      pos: null,
       finishTick: null,
       lapTicks: [],
       lapCrashed: false,
@@ -296,8 +313,9 @@ export class Race {
     resets: ResetRequest[],
   ): void {
     const r = this.racers[i]!;
-    const proj = this.centerline.project(v.x, v.z);
-    r.s = proj.s;
+    const pos = this.network.locate(v.x, v.y, v.z, r.pos);
+    r.pos = pos;
+    r.s = pos.mainS;
     const px = Number.isNaN(r.prevX) ? v.x : r.prevX;
     const pz = Number.isNaN(r.prevZ) ? v.z : r.prevZ;
     r.prevX = v.x;
@@ -305,9 +323,12 @@ export class Race {
     if (this.phaseValue !== RACE_PHASE.RACING || r.finishTick !== null) return;
 
     const g = r.gates % this.gates.length;
-    if (crosses(this.gates[g]!, px, pz, v.x, v.z)) this.passGate(i, r, g, events);
+    const gate = this.gates[g]!;
+    // A gate on a road with a bridge over it (or under it) counts only for riders at its height.
+    if (Math.abs(v.y - gate.y) <= MAX_RISE && crosses(gate, px, pz, v.x, v.z))
+      this.passGate(i, r, g, events);
 
-    this.watch(i, r, v, proj.s, riders, resets, events);
+    this.watch(i, r, v, pos, riders, resets, events);
   }
 
   private passGate(i: number, r: Racer, gate: number, events: RaceEvent[]): void {
@@ -337,7 +358,7 @@ export class Race {
     i: number,
     r: Racer,
     v: RacerView,
-    s: number,
+    pos: RoutePosition,
     riders: readonly RacerView[],
     resets: ResetRequest[],
     events: RaceEvent[],
@@ -348,10 +369,17 @@ export class Race {
       r.stuckFrom = this.progress(i);
       return;
     }
-    const courseYaw = this.centerline.yawAt(s);
-    // Course direction for yaw θ is (-sin θ, -cos θ).
-    const along = -Math.sin(courseYaw) * v.vx - Math.cos(courseYaw) * v.vz;
-    r.wrongWayTicks = along < -WRONG_WAY_SPEED ? r.wrongWayTicks + 1 : 0;
+    // Down a side street there is no wrong way: it isn't part of the course. A rider who stays
+    // there makes no progress and is put back on the route by the stuck rule.
+    const onPath = this.network.path(pos.path);
+    if (onPath.role === 'side') {
+      r.wrongWayTicks = 0;
+    } else {
+      const courseYaw = onPath.path.yawAt(pos.s);
+      // Course direction for yaw θ is (-sin θ, -cos θ).
+      const along = -Math.sin(courseYaw) * v.vx - Math.cos(courseYaw) * v.vz;
+      r.wrongWayTicks = along < -WRONG_WAY_SPEED ? r.wrongWayTicks + 1 : 0;
+    }
 
     const progress = this.progress(i);
     if (progress - r.stuckFrom >= STUCK_METRES) {
@@ -368,21 +396,25 @@ export class Race {
     const reason = wrongWay ? 'wrongWay' : 'stuck';
     // Back on the road a little behind where the rider is, facing the course, in a spot clear of
     // other riders and of riders already being put back this tick.
-    // A rider who rode past a gate without crossing it goes back before that gate, or it would
-    // never count and the rider would be put back again and again.
+    // On a branch, back along the branch; otherwise (on the route, or down a side street) on the
+    // route. A rider who rode past a gate without crossing it goes back before that gate, or it
+    // would never count and the rider would be put back again and again.
+    const onBranch = onPath.role === 'branch';
+    const way = onBranch ? onPath : this.network.path(MAIN_ROUTE);
+    const s = onBranch ? pos.s : pos.mainS;
     const next = this.gates[r.gates % this.gates.length]!;
-    const pastNext = this.centerline.delta(next.s, s) > -1;
-    const back = pastNext ? next.s - 6 : s - 3;
-    const p = this.centerline.pointAt(back);
-    const yaw = this.centerline.yawAt(back);
+    const pastNext = !onBranch && this.centerline.delta(next.s, s) > -1;
+    const back = way.path.wrap(pastNext ? next.s - 6 : s - 3);
+    const p = way.path.pointAt(back);
+    const yaw = way.path.yawAt(back);
+    const roadHalf = way.halfWidth - 0.5;
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
     const taken = (x: number, z: number): boolean =>
       riders.some((o, j) => j !== i && (o.x - x) ** 2 + (o.z - z) ** 2 < RESET_CLEARANCE ** 2) ||
       resets.some((o) => (o.x - x) ** 2 + (o.z - z) ** 2 < RESET_CLEARANCE ** 2);
     const lateral =
-      RESET_LANES.find((d) => Math.abs(d) <= this.roadHalf && !taken(p.x + rx * d, p.z + rz * d)) ??
-      0;
+      RESET_LANES.find((d) => Math.abs(d) <= roadHalf && !taken(p.x + rx * d, p.z + rz * d)) ?? 0;
     resets.push({ riderId: i, x: p.x + rx * lateral, y: p.y, z: p.z + rz * lateral, yaw, reason });
     events.push({ type: 'reset', riderId: i, reason });
     r.stuckTicks = 0;
@@ -390,6 +422,7 @@ export class Race {
     r.stuckFrom = progress;
     r.prevX = NaN;
     r.prevZ = NaN;
+    r.pos = null;
   }
 }
 

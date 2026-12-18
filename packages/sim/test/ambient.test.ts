@@ -44,12 +44,14 @@ function longTrack(agents: Partial<TrackMeta['agents']>): TrackMeta {
   t.centerline = out;
   t.racingLine = out;
   t.lanes = [
-    { id: 'lane_01', direction: 1, points: out, speedLimit: 9 },
+    { id: 'lane_01', direction: 1, points: out, speedLimit: 9, closed: true, next: [] },
     {
       id: 'lane_02',
       direction: -1,
       points: out.map(([x, y, z]): Vec3 => [x + 4, y, z]).reverse(),
       speedLimit: 9,
+      closed: true,
+      next: [],
     },
   ];
   t.sidewalks = [
@@ -87,6 +89,7 @@ function agents(sim: Sim) {
       speed: a[o + AGENT.SPEED]!,
       state: a[o + AGENT.STATE]!,
       active: a[o + AGENT.ACTIVE]! === 1,
+      knocked: a[o + AGENT.KNOCKED]!,
     };
   });
 }
@@ -197,8 +200,13 @@ describe('ambient agents', () => {
     ];
     const sim = await make(track);
     let knocked = false;
+    let progress = 0;
+    let upAgain = false;
     const events = steps(sim, 6, [input({ throttle: 1 })], () => {
-      knocked ||= agents(sim)[0]!.state === AGENT_STATE.KNOCKED;
+      const p = agents(sim)[0]!;
+      knocked ||= p.state === AGENT_STATE.KNOCKED;
+      if (p.state === AGENT_STATE.KNOCKED) progress = Math.max(progress, p.knocked);
+      else upAgain ||= knocked;
     });
     const hits = ofType(events, 'agentHit');
     expect(hits.length).toBeGreaterThan(0);
@@ -206,6 +214,9 @@ describe('ambient agents', () => {
     expect(knocked).toBe(true);
     expect(ofType(events, 'crash')).toHaveLength(0);
     expect(sim.riderStatus(0).forwardSpeed).toBeGreaterThan(10);
+    // They get back up: the knock runs through to the end, then they are on their way again.
+    expect(progress).toBeGreaterThan(0.95);
+    expect(upAgain).toBe(true);
   });
 
   it('a cow stops a slow bike and throws a fast rider', async () => {
@@ -313,6 +324,35 @@ describe('ambient agents', () => {
         expect(Math.abs(c.z + 30)).toBeLessThan(20.5);
       }
     });
+  });
+
+  it('a share of the pedestrians stroll round inside the plazas', async () => {
+    const track = longTrack({ pedestrians: 8 });
+    // A diamond-shaped plaza beside the start: corners 15 m from (30, -30).
+    track.plazas = [
+      {
+        id: 'plaza_01',
+        points: [
+          [30, 0, -45],
+          [45, 0, -30],
+          [30, 0, -15],
+          [15, 0, -30],
+        ],
+      },
+    ];
+    const sim = await make(track);
+    const inPlaza = (p: { x: number; z: number }) => Math.abs(p.x - 30) + Math.abs(p.z + 30) <= 15.01;
+    expect(agents(sim).filter(inPlaza)).toHaveLength(2);
+    let moved = 0;
+    const start = agents(sim).filter(inPlaza);
+    steps(sim, 30, [], () => {
+      const now = agents(sim).filter((a) => Math.abs(a.x - 30) < 20 && Math.abs(a.z + 30) < 20);
+      expect(now).toHaveLength(2);
+      for (const a of now) expect(inPlaza(a)).toBe(true);
+    });
+    for (const [i, a] of agents(sim).filter(inPlaza).entries())
+      if (Math.hypot(a.x - start[i]!.x, a.z - start[i]!.z) > 1) moved++;
+    expect(moved).toBeGreaterThan(0);
   });
 
   it('dogs chase a passing rider, then give up and go home', async () => {

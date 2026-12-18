@@ -1,6 +1,7 @@
 import type { AgentContact } from './ambient/ambient';
 import type { BikeEvent } from './bike/controller';
 import type { CombatEvent } from './combat/combat';
+import type { PoliceEvent } from './police/police';
 import type { PropKnock } from './props';
 import type { RaceEvent } from './race/race';
 
@@ -20,7 +21,9 @@ export type SimEvent =
   /** Swings, weapon hits, a bottle breaking, weapons changing hands on a knockdown. */
   | (CombatEvent & { tick: number })
   /** Countdown over, laps, finishes, the race ending, riders put back on the course. */
-  | (RaceEvent & { tick: number });
+  | (RaceEvent & { tick: number })
+  /** A police bike arrived, changed target, started to leave, or was taken off the course. */
+  | (PoliceEvent & { tick: number });
 
 export class EventQueue {
   private events: SimEvent[] = [];

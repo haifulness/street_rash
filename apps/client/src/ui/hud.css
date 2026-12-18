@@ -46,15 +46,56 @@
   letter-spacing: 0.08em;
   line-height: 18px;
 }
+/* A dark pill behind the text keeps it readable over busy street scenes. */
 .hud-notice {
   position: fixed;
-  left: 0;
-  right: 0;
-  top: 38%;
+  left: 50%;
+  top: 24%;
+  transform: translateX(-50%);
+  padding: 10px 26px;
+  border-radius: 999px;
+  background: rgba(10, 10, 14, 0.72);
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(4px);
+  white-space: nowrap;
   text-align: center;
-  font-size: 42px;
-  letter-spacing: 0.1em;
-  color: #fecaca;
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fff;
+  text-shadow: 0 2px 0 #000, 0 0 12px rgba(0, 0, 0, 0.8);
+}
+.hud-notice:empty {
+  display: none;
+}
+
+/* Points to the player's bike while they are off it: rotated about its centre, with the distance under it. */
+.hud-bike-arrow {
+  position: fixed;
+  left: 50%;
+  top: 34%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+.hud-bike-arrow[hidden] {
+  display: none;
+}
+.hud-bike-arrow svg {
+  width: 72px;
+  height: 72px;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.9));
+}
+.hud-bike-arrow span {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(10, 10, 14, 0.72);
+  font-size: 18px;
+  font-weight: 800;
+  color: #fff;
 }
 
 .hud-combat {

@@ -80,7 +80,7 @@ export class Combat {
       const pressed = inputs[i]?.swing === true;
       const press = pressed && !f.held;
       f.held = pressed;
-      if (bike.crashed) return;
+      if (bike.crashed || !bike.active) return;
       if (press && f.swing.phase === SWING.READY) {
         const side = this.sideFor(i);
         f.swing.start(side);
@@ -96,6 +96,15 @@ export class Combat {
     this.fighters[riderId]!.swing.cancel();
   }
 
+  /** Fresh on duty (a police rider): this weapon, full health, no swing under way. */
+  arm(riderId: number, weapon: WeaponId): void {
+    const f = this.fighters[riderId]!;
+    f.weapon = getWeapon(weapon);
+    f.health = MAX_HEALTH;
+    f.swing = new Swing();
+    f.held = false;
+  }
+
   /** Back on the bike with full health, so every knockdown takes the same number of hits. */
   remounted(riderId: number): void {
     this.fighters[riderId]!.health = MAX_HEALTH;
@@ -105,7 +114,7 @@ export class Combat {
     const t = this.bikes[i]!.body.translation();
     const yaw = headingOf(this.bikes[i]!.body.rotation());
     const others = this.bikes
-      .filter((b, j) => j !== i && !b.crashed)
+      .filter((b, j) => j !== i && !b.crashed && b.active)
       .map((b) => b.body.translation());
     // Right of travel for yaw θ is (cos θ, -sin θ).
     return swingSide(t, { x: Math.cos(yaw), z: -Math.sin(yaw) }, others);

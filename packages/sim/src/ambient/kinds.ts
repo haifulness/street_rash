@@ -1,5 +1,13 @@
 /** Ambient agents: traffic, people and animals that share the street with the riders. */
-export const AGENT_KINDS = ['car', 'scooter', 'truck', 'pedestrian', 'jogger', 'dog', 'cow'] as const;
+export const AGENT_KINDS = [
+  'car',
+  'scooter',
+  'truck',
+  'pedestrian',
+  'jogger',
+  'dog',
+  'cow',
+] as const;
 export type AgentKind = (typeof AGENT_KINDS)[number];
 
 /** What an agent is doing, for animation. */
@@ -28,8 +36,10 @@ export const AGENT = {
   STATE: 5,
   /** 1 when simulated and drawn, 0 when frozen beyond the activation radius */
   ACTIVE: 6,
+  /** while KNOCKED: how far through it, 0 (just hit) to 1 (back on their feet) */
+  KNOCKED: 7,
 } as const;
-export const AGENT_STRIDE = 7;
+export const AGENT_STRIDE = 8;
 
 /** Agents farther than this from every rider are frozen, collide with nothing and are not drawn. */
 export const ACTIVE_RADIUS = 150;
