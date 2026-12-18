@@ -64,7 +64,12 @@ const sims: Sim[] = [];
 afterEach(() => sims.splice(0).forEach((s) => s.dispose()));
 
 async function make(track: TrackMeta, riders = 1, seed = 5) {
-  const sim = await Sim.create({ seed, bikes: Array.from({ length: riders }, () => PULSE), track });
+  const sim = await Sim.create({
+    seed,
+    bikes: Array.from({ length: riders }, () => PULSE),
+    track,
+    race: false,
+  });
   sims.push(sim);
   return sim;
 }
@@ -177,7 +182,7 @@ describe('ambient agents', () => {
     expect(agents(sim)[0]!.speed).toBeLessThan(0.5);
   });
 
-  it('knocks a rider off when it runs into a pedestrian', async () => {
+  it('rides through a pedestrian, who is knocked over', async () => {
     const track = longTrack({ pedestrians: 1 });
     // A short sidewalk right across the pole rider's line (x = -1.5), 25 m ahead.
     track.sidewalks = [
@@ -191,13 +196,66 @@ describe('ambient agents', () => {
       },
     ];
     const sim = await make(track);
-    const events = steps(sim, 6, [input({ throttle: 1 })]);
+    let knocked = false;
+    const events = steps(sim, 6, [input({ throttle: 1 })], () => {
+      knocked ||= agents(sim)[0]!.state === AGENT_STATE.KNOCKED;
+    });
     const hits = ofType(events, 'agentHit');
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0]!.kind).toBe('pedestrian');
-    expect(ofType(events, 'crash').some((e) => e.cause === 'agent' || e.cause === 'impact')).toBe(
-      true,
-    );
+    expect(knocked).toBe(true);
+    expect(ofType(events, 'crash')).toHaveLength(0);
+    expect(sim.riderStatus(0).forwardSpeed).toBeGreaterThan(10);
+  });
+
+  it('a cow stops a slow bike and throws a fast rider', async () => {
+    const track = longTrack({ cows: 1 });
+    // A tiny zone right on the pole rider's line (x = -1.5).
+    track.cowZones = [
+      { id: 'cowzone_01', center: [-1.5, 0, -120], halfExtents: [0.2, 0.2], yaw: 0 },
+    ];
+    const slow = await make(track);
+    const slowEvents: SimEvent[] = [];
+    for (let i = 0; i < 60 * 60 && ofType(slowEvents, 'agentHit').length === 0; i++) {
+      // Creep along at about 4 m/s.
+      const v = slow.riderStatus(0).forwardSpeed;
+      slow.step([input({ throttle: v < 4 ? 1 : 0 })]);
+      slowEvents.push(...slow.drainEvents());
+    }
+    slowEvents.push(...steps(slow, 1));
+    expect(ofType(slowEvents, 'agentHit')[0]?.kind).toBe('cow');
+    expect(ofType(slowEvents, 'crash')).toHaveLength(0);
+    expect(Math.abs(slow.riderStatus(0).forwardSpeed)).toBeLessThan(1);
+
+    const fast = await make(track);
+    const fastEvents = steps(fast, 15, [input({ throttle: 1 })]);
+    // At speed the physics step stops the bike so hard that it counts as an impact first.
+    expect(['agent', 'impact']).toContain(ofType(fastEvents, 'crash')[0]?.cause);
+  });
+
+  it('rides through a street table and knocks it over', async () => {
+    const track = longTrack({});
+    track.collision.boxes = [
+      {
+        name: 'prop_0001_colbox',
+        halfExtents: [0.32, 0.22, 0.32],
+        position: [-1.5, 0.22, -40],
+        yaw: 0,
+        knockable: true,
+      },
+    ];
+    const sim = await make(track);
+    let highest = 0;
+    const events = steps(sim, 6, [input({ throttle: 1 })], () => {
+      highest = Math.max(highest, pose(sim).y);
+    });
+    // The bike hops as it rides over the table.
+    expect(highest).toBeGreaterThan(pose(sim).y + 0.15);
+    expect(ofType(events, 'propKnocked')).toEqual([
+      expect.objectContaining({ riderId: 0, prop: 0, x: -1.5, z: -40 }),
+    ]);
+    expect(ofType(events, 'crash')).toHaveLength(0);
+    expect(sim.riderStatus(0).forwardSpeed).toBeGreaterThan(10);
   });
 
   it('pedestrians startled by a rider step aside or freeze', async () => {
@@ -233,7 +291,7 @@ describe('ambient agents', () => {
         closed: false,
       },
     ];
-    const sim = await Sim.create({ seed: 5, bikes: [PULSE], track, weapons: ['bat'] });
+    const sim = await Sim.create({ seed: 5, bikes: [PULSE], track, race: false, weapons: ['bat'] });
     sims.push(sim);
     const events = steps(sim, 8, [], () => {});
     for (let i = 0; i < 60 * 10; i++) {

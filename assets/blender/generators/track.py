@@ -62,7 +62,7 @@ CHUNK_LEN = 200.0
 UV_PIECE = 5  # rows (10 m) per disconnected piece of road and sidewalk mesh, for lightmap packing
 MODULE_W, MODULE_D = 4.0, 6.0
 
-AGENTS = {"cars": 22, "scooters": 48, "trucks": 6, "pedestrians": 70, "joggers": 14, "dogs": 18, "cows": 6}
+AGENTS = {"cars": 11, "scooters": 24, "trucks": 6, "pedestrians": 70, "joggers": 14, "dogs": 18, "cows": 6}
 LANE_SPEED = 9.0  # m/s
 PAINTS = [(0.55, 0.02, 0.02), (0.02, 0.05, 0.25), (0.8, 0.8, 0.82), (0.05, 0.05, 0.05), (0.6, 0.45, 0.05),
           (0.25, 0.04, 0.08), (0.1, 0.3, 0.12), (0.5, 0.5, 0.52)]
@@ -365,11 +365,13 @@ class TrackBuilder:
         move_to(obj, self.chunk_cols[self.chunk_of_index(i)])
         return obj
 
-    def collide_box(self, name, center, half, yaw):
+    def collide_box(self, name, center, half, yaw, knockable=False):
         self.box_count += 1
-        box_empty(f"{name}_{self.box_count:04d}_colbox", center, half, yaw, self.cols["collision"])
+        e = box_empty(f"{name}_{self.box_count:04d}_colbox", center, half, yaw, self.cols["collision"])
+        if knockable:
+            e["knockable"] = True  # small furniture a bike rides through and knocks over
 
-    def prop(self, model, tmpl, matrix, i, color=None, box=None):
+    def prop(self, model, tmpl, matrix, i, color=None, box=None, knockable=False):
         """Instanced prop: drawn instanced at runtime, present here for baking and collision."""
         self.prop_count += 1
         tmpl["model"] = model  # export_track.py writes each template once as props/<model>.glb
@@ -382,7 +384,7 @@ class TrackBuilder:
         if box is not None:
             center, half = box
             loc, rot, _ = matrix.decompose()
-            self.collide_box("prop", loc + rot @ Vector(center), half, rot.to_euler().z)
+            self.collide_box("prop", loc + rot @ Vector(center), half, rot.to_euler().z, knockable)
         return obj
 
     # ---- road surface
@@ -554,7 +556,7 @@ class TrackBuilder:
         base = origin + rot @ Vector((self.rnd.uniform(-1, 1), 1.3, -KERB_H)) + Vector((0, 0, KERB_H))
         table = self.tmpl.prop("table", F.table)
         stool = self.tmpl.prop("stool_tint", lambda: F.stool(None))
-        self.prop("table", table, frame_matrix(base, yaw), i, box=((0, 0, 0.22), (0.32, 0.32, 0.22)))
+        self.prop("table", table, frame_matrix(base, yaw), i, box=((0, 0, 0.22), (0.32, 0.32, 0.22)), knockable=True)
         colour = self.rnd.choice(((0.05, 0.2, 0.6), (0.6, 0.05, 0.04)))
         for dx, dy in ((-0.55, 0.0), (0.55, 0.05), (0.0, 0.55), (0.05, -0.55))[: self.rnd.randint(2, 4)]:
             p = base + rot @ Vector((dx, dy, 0))
@@ -713,7 +715,7 @@ class TrackBuilder:
         root = bpy.data.objects.new("track", None)
         col.objects.link(root)
         set_props(root, id=TRACK_ID, name=TRACK_NAME, laps=LAPS, agents=json.dumps(AGENTS),
-                  chunk_count=self.chunk_count)
+                  chunk_count=self.chunk_count, road_half_width=ROAD_HALF)
         curve("centerline", c.pts, True, col)
         curve("racingline", self.racing_line(), True, col)
         curve("lane_01", [c.offset(i, 2.0) for i in range(c.n)], True, col, direction=1, speed_limit=LANE_SPEED)

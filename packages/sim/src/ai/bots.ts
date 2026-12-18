@@ -1,0 +1,514 @@
+import { getWeapon, NEUTRAL_INPUT, type InputCommand } from '@street-rash/shared';
+import { Path, type TrackMeta } from '@street-rash/track-format';
+import { AGENT, AGENT_STRIDE, KIND } from '../ambient/kinds';
+import { Rng } from '../rng';
+import { SNAPSHOT, SNAPSHOT_STRIDE, type Sim, type SimSnapshot } from '../world';
+import { personalityFor, rubberBand, type Difficulty, type Personality } from './personalities';
+
+/** Lateral offsets a bot considers when something is in the way, relative to its own line. */
+const OFFSETS = [0, -1.5, 1.5, -3, 3, -4.5, 4.5, -6, 6];
+/** Bots keep this far inside the kerb, metres. */
+const KERB_MARGIN = 0.9;
+/** Speed a bot plans to pass things at even when slow or stopped, m/s: so a stopped car still blocks. */
+const PLAN_SPEED = 5;
+/** Spacing of the racing-line samples of where the road edges are, metres. */
+const EDGE_STEP = 2;
+/** Clearance kept around obstacles, metres (on top of their half width and the bike's). */
+const CLEARANCE = 0.7;
+const BIKE_HALF_WIDTH = 0.4;
+/** Clearance kept from vehicles, metres. */
+const VEHICLE_CLEARANCE = 1.1;
+const BIKE_HALF_LENGTH = 1.0;
+/** Speed a boxed-in bot edges along at while steering for a gap, m/s (below a crash). */
+const CREEP_SPEED = 1.5;
+/** Shortest pursuit look-ahead, metres. */
+const MIN_LOOK = 5;
+/** Closest an attacking bot rides to its target, centre to centre, metres. */
+const ATTACK_MIN_GAP = 1.2;
+/** Seconds of following distance kept behind slower traffic. */
+const FOLLOW_HEADWAY_SEC = 0.5;
+/** Speed oncoming traffic is assumed to come at when deciding how far ahead to look, m/s. */
+const ONCOMING_SPEED = 12;
+/** Obstacles that close on the bot within this many seconds are avoided. */
+const HORIZON_SEC = 2.2;
+/** Speed over a speed bump, m/s, at full skill. */
+const BUMP_SPEED = 15;
+/** How quickly the chosen offset moves, metres per second. */
+const OFFSET_RATE = 2.5;
+
+interface Obstacle {
+  /** Free road between the bot's nose and the obstacle, along the course, metres (negative: overlapping). */
+  gap: number;
+  /** Right of the racing line, metres. */
+  lateral: number;
+  /** Half its width across the course, metres. */
+  halfWidth: number;
+  /** Speed along the course, m/s (negative: coming toward the bot). */
+  speed: number;
+  /** A vehicle driving the other way. */
+  oncoming: boolean;
+  /** A car, truck or scooter: given more room, since they can't be pushed aside. */
+  vehicle: boolean;
+}
+
+/** How fast a bot can move across the road at `speed`, metres per second. */
+const lateralRate = (speed: number): number => Math.max(OFFSET_RATE, speed * 0.3);
+
+interface BotState {
+  riderId: number;
+  personality: Personality;
+  /** This bot's own line: a fixed offset from the racing line, metres right. */
+  lineOffset: number;
+  /** Current offset, moving toward the chosen one. */
+  offset: number;
+  rng: Rng;
+  /** Last decision, for dev overlays and tuning. */
+  debug: BotDebug;
+}
+
+export interface BotDebug {
+  /** Speed the bot aimed for, m/s. */
+  target: number;
+  /** Offset from the racing line it steered for, metres right. */
+  offset: number;
+  /** Something blocked every offset and the bot slowed to follow it. */
+  blocked: boolean;
+  /** Closing in on a rider to swing. */
+  attacking: boolean;
+}
+
+export interface BotOptions {
+  /** Riders driven by bots. */
+  riders: readonly number[];
+  /** The rider bots measure themselves against for rubber-banding (the player). */
+  player: number;
+  difficulty?: Difficulty;
+  seed: number;
+}
+
+/**
+ * Bot riders. Each tick they read the sim and produce an `InputCommand` per bot, exactly like the
+ * player's keyboard: no special physics. They follow the racing line by pure pursuit at their own
+ * offset, pick a speed from the bends and bumps ahead, swerve or slow for traffic, animals and other
+ * riders, swing at riders alongside and fire nitro on straights. Deterministic from the seed.
+ */
+export class Bots {
+  private readonly line: Path;
+  private readonly bumps: number[];
+  /** Racing line's distance right of the road centre, sampled every EDGE_STEP metres. */
+  private readonly lineFromCentre: Float32Array;
+  private readonly roadHalf: number;
+  private readonly bots: BotState[];
+  private readonly player: number;
+  private readonly rubber: number;
+  private snap: SimSnapshot | undefined;
+  private readonly obstacles: Obstacle[] = [];
+
+  constructor(
+    private readonly sim: Sim,
+    track: TrackMeta,
+    options: BotOptions,
+  ) {
+    const difficulty = options.difficulty ?? 'normal';
+    this.line = new Path(track.racingLine, true);
+    this.bumps = track.bumps.map((b) => this.line.project(b.position[0], b.position[2]).s);
+    const centre = new Path(track.centerline, true);
+    this.lineFromCentre = new Float32Array(Math.ceil(this.line.length / EDGE_STEP));
+    for (let k = 0; k < this.lineFromCentre.length; k++) {
+      const p = this.line.pointAt(k * EDGE_STEP);
+      this.lineFromCentre[k] = centre.project(p.x, p.z).lateral;
+    }
+    this.roadHalf = (track.roadHalfWidth ?? 4) - KERB_MARGIN;
+    this.player = options.player;
+    this.rubber = rubberBand(difficulty);
+    const rng = new Rng((options.seed ^ 0x5eed_b075) >>> 0);
+    this.bots = options.riders.map((riderId, i) => {
+      const lineOffset = rng.range(-1, 1);
+      return {
+        riderId,
+        personality: personalityFor(i, difficulty),
+        lineOffset,
+        offset: lineOffset,
+        rng: new Rng(Math.floor(rng.next() * 2 ** 32)),
+        debug: { target: 0, offset: lineOffset, blocked: false, attacking: false },
+      };
+    });
+  }
+
+  debug(riderId: number): Readonly<BotDebug> | undefined {
+    return this.bots.find((b) => b.riderId === riderId)?.debug;
+  }
+
+  personality(riderId: number): Personality | undefined {
+    return this.bots.find((b) => b.riderId === riderId)?.personality;
+  }
+
+  /** Fill `inputs[riderId]` for every bot. Call once per tick before `sim.step(inputs)`. */
+  drive(inputs: InputCommand[]): void {
+    this.snap = this.sim.snapshot(this.snap);
+    for (const bot of this.bots) inputs[bot.riderId] = this.decide(bot, this.snap);
+  }
+
+  private decide(bot: BotState, snap: SimSnapshot): InputCommand {
+    const i = bot.riderId;
+    const status = this.sim.riderStatus(i);
+    if (status.crashed || this.sim.race?.started === false) return NEUTRAL_INPUT;
+    const stats = this.sim.stats(i);
+    const p = bot.personality;
+    const r = snap.riders;
+    const o = i * SNAPSHOT_STRIDE;
+    const x = r[o + SNAPSHOT.POS]!;
+    const z = r[o + SNAPSHOT.POS + 2]!;
+    const speed = r[o + SNAPSHOT.SPEED]!;
+    const heading = headingOf(r, o);
+    const here = this.line.project(x, z);
+
+    // Mild rubber-banding: a little bolder behind the player, a little more careful ahead. It moves
+    // how hard the bot corners and brakes, never past what the bike can do.
+    const race = this.sim.race;
+    let skill = p.skill;
+    if (race && i !== this.player) {
+      const gap = race.progress(this.player) - race.progress(i);
+      skill = clamp(skill + this.rubber * 2 * clamp(gap / 150, -1, 1), 0.3, 1);
+    }
+
+    // Speed the course allows: bends ahead (corner speed plus braking room) and bumps. Riding off
+    // its own line tightens the bend, so it corners more carefully there.
+    const offLine = Math.abs(bot.offset - bot.lineOffset);
+    const lateralGrip = stats.grip * (0.45 + 0.3 * skill) * Math.max(0.6, 1 - 0.08 * offLine);
+    const decel = stats.brakeDecel * (0.5 + 0.3 * skill);
+    let target = this.cornerSpeed(here.s, speed, lateralGrip, decel, stats.topSpeed);
+    for (const b of this.bumps) {
+      const d = this.line.delta(here.s, b);
+      if (d < -2 || d > 40) continue;
+      const over = BUMP_SPEED * (0.7 + 0.3 * skill);
+      target = Math.min(target, Math.sqrt(over * over + 2 * decel * Math.max(0, d - 3)));
+    }
+
+    // Things in the way: the nearest clear offset, else brake to stop short of the blocker.
+    this.gather(i, x, z, here.s, here.lateral, speed, snap);
+    const choice = this.chooseOffset(bot, speed, here.s, here.lateral, decel, target);
+    if (choice.blockedSpeed !== null) target = Math.min(target, choice.blockedSpeed);
+    const reach = getWeapon(status.weapon).reach;
+    // Only go after a rider when nothing else is in the way.
+    const attack =
+      choice.blockedSpeed === null
+        ? this.attackOffset(bot, i, reach, here.s, here.lateral, x, z, snap)
+        : null;
+    const want = attack ?? choice.offset;
+    const step = lateralRate(speed) / 60;
+    bot.offset += Math.max(-step, Math.min(step, want - bot.offset));
+
+    // Pure pursuit on the offset line.
+    const [tx, tz] = this.pursuitPoint(here.s, bot.offset, x, z, 6 + speed * 0.5);
+    const fx = -Math.sin(heading);
+    const fz = -Math.cos(heading);
+    const dx = tx - x;
+    const dz = tz - z;
+    const angle = Math.atan2(fx * dz - fz * dx, fx * dx + fz * dz);
+    const steer = clamp(angle * (1.8 + 0.6 * p.skill), -1, 1);
+
+    bot.debug.target = target;
+    bot.debug.offset = bot.offset;
+    bot.debug.blocked = choice.blockedSpeed !== null;
+    bot.debug.attacking = attack !== null;
+    const throttle = speed < target - 0.3 ? 1 : speed < target ? 0.4 : 0;
+    const brake = speed > target + 1.2 ? clamp((speed - target) / 6, 0.2, 1) : 0;
+
+    return {
+      throttle,
+      brake,
+      steer,
+      swing: status.swingReady && this.wantsSwing(bot, i, reach, x, z, heading, snap),
+      nitro:
+        status.nitro.phase === 'ready' &&
+        brake === 0 &&
+        this.straightAhead(here.s, 120) &&
+        bot.rng.next() < p.nitroHabit * 0.02,
+    };
+  }
+
+  /**
+   * The point to steer at: `look` metres down the line at `offset`, kept on the road there. In a
+   * bend the straight path to a far point cuts across the inside kerb, so the look-ahead is shortened
+   * until the middle of that path is on the road too.
+   */
+  private pursuitPoint(
+    s: number,
+    offset: number,
+    x: number,
+    z: number,
+    look: number,
+  ): [number, number] {
+    for (let d = look; ; d *= 0.75) {
+      const ts = s + Math.max(d, MIN_LOOK);
+      const [lo, hi] = this.offsetRange(ts);
+      const o = clamp(offset, lo, hi);
+      const tp = this.line.pointAt(ts);
+      const ty = this.line.yawAt(ts);
+      const tx = tp.x + Math.cos(ty) * o;
+      const tz = tp.z - Math.sin(ty) * o;
+      if (d <= MIN_LOOK) return [tx, tz];
+      const mid = this.line.project((x + tx) / 2, (z + tz) / 2);
+      const [mlo, mhi] = this.offsetRange(mid.s);
+      if (mid.lateral >= mlo && mid.lateral <= mhi) return [tx, tz];
+    }
+  }
+
+  /** Offsets from the racing line at `s` that keep the bike on the road. */
+  private edgeIndex(s: number): number {
+    return Math.floor(this.line.wrap(s) / EDGE_STEP) % this.lineFromCentre.length;
+  }
+
+  private offsetRange(s: number): [number, number] {
+    const fromCentre = this.lineFromCentre[this.edgeIndex(s)]!;
+    return [-this.roadHalf - fromCentre, this.roadHalf - fromCentre];
+  }
+
+  /** Fastest speed now that still makes every bend in the next stretch. */
+  private cornerSpeed(s: number, speed: number, grip: number, decel: number, top: number): number {
+    let target = top;
+    const reach = 20 + (speed * speed) / (2 * decel);
+    for (let d = 4; d <= reach; d += 4) {
+      const a = this.line.yawAt(s + d);
+      const b = this.line.yawAt(s + d + 8);
+      const curvature = Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a))) / 8;
+      if (curvature < 1e-3) continue;
+      const corner = Math.sqrt(grip / curvature);
+      target = Math.min(target, Math.sqrt(corner * corner + 2 * decel * Math.max(0, d - 4)));
+    }
+    return target;
+  }
+
+  private straightAhead(s: number, distance: number): boolean {
+    const a = this.line.yawAt(s);
+    for (let d = 10; d <= distance; d += 10) {
+      const b = this.line.yawAt(s + d);
+      if (Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a))) > 0.12) return false;
+    }
+    return true;
+  }
+
+  /** Agents and other riders near the bot's path, in course coordinates. */
+  private gather(
+    self: number,
+    x: number,
+    z: number,
+    s: number,
+    lateral: number,
+    speed: number,
+    snap: SimSnapshot,
+  ): void {
+    this.obstacles.length = 0;
+    const yaw = this.line.yawAt(s);
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    // Far enough to see oncoming traffic in time too.
+    const range = 10 + (speed + ONCOMING_SPEED) * HORIZON_SEC;
+    const add = (
+      ox: number,
+      oz: number,
+      oyaw: number,
+      ospeed: number,
+      halfWidth: number,
+      halfLength: number,
+      vehicle: boolean,
+    ): void => {
+      const dx = ox - x;
+      const dz = oz - z;
+      const ahead = dx * fx + dz * fz;
+      if (ahead < -halfLength - 2 || ahead > range) return;
+      // Right of travel is (cos θ, -sin θ) = (-fz, fx).
+      const side = dx * -fz + dz * fx;
+      const c = Math.cos(oyaw - yaw);
+      const sn = Math.abs(Math.sin(oyaw - yaw));
+      this.obstacles.push({
+        gap: ahead - (Math.abs(c) * halfLength + sn * halfWidth) - BIKE_HALF_LENGTH,
+        lateral: lateral + side,
+        halfWidth: sn * halfLength + Math.abs(c) * halfWidth,
+        speed: ospeed * c,
+        oncoming: vehicle && c < -0.5,
+        vehicle,
+      });
+    };
+    const kinds = this.sim.agentKinds;
+    const a = snap.agents;
+    for (let k = 0; k < kinds.length; k++) {
+      const b = k * AGENT_STRIDE;
+      if (a[b + AGENT.ACTIVE]! < 0.5) continue;
+      const kind = kinds[k]!;
+      const half = KIND[kind].half;
+      const vehicle = kind === 'car' || kind === 'truck' || kind === 'scooter';
+      add(
+        a[b + AGENT.POS]!,
+        a[b + AGENT.POS + 2]!,
+        a[b + AGENT.YAW]!,
+        a[b + AGENT.SPEED]!,
+        half[0],
+        half[2],
+        vehicle,
+      );
+    }
+    const r = snap.riders;
+    for (let j = 0; j < this.sim.riderCount; j++) {
+      if (j === self) continue;
+      const o = j * SNAPSHOT_STRIDE;
+      const down = r[o + SNAPSHOT.RIDER_STATE]! !== 0;
+      add(
+        r[o + SNAPSHOT.POS]!,
+        r[o + SNAPSHOT.POS + 2]!,
+        headingOf(r, o),
+        // A fallen bike is lying still, whatever its last speed reads.
+        down ? 0 : r[o + SNAPSHOT.SPEED]!,
+        BIKE_HALF_WIDTH,
+        BIKE_HALF_LENGTH,
+        false,
+      );
+    }
+  }
+
+  /**
+   * Choose where to ride. Each offset the bot could steer for is scored: how far it moves, how much
+   * speed it would have to give up to stop short of whatever it can't get round in time, time in the
+   * oncoming lane while traffic comes the other way, and a heavy penalty for meeting an oncoming
+   * vehicle (braking can't avoid a head-on). Vehicles alongside rule out moving toward or across them.
+   */
+  private chooseOffset(
+    bot: BotState,
+    speed: number,
+    s: number,
+    /** Where the bike really is, metres right of the racing line (it lags the offset it steers for). */
+    lateral: number,
+    decel: number,
+    /** Speed the course allows here. */
+    course: number,
+  ): { offset: number; blockedSpeed: number | null } {
+    const [lo, hi] = this.offsetRange(s);
+    const fromCentre = this.lineFromCentre[this.edgeIndex(s)]!;
+    const rate = lateralRate(speed);
+    const oncoming = this.obstacles.some((ob) => ob.oncoming && ob.gap > 0);
+    let best = bot.offset;
+    let bestLimit = Infinity;
+    let bestScore = Infinity;
+    for (const rel of OFFSETS) {
+      const offset = bot.lineOffset + rel;
+      if (offset < lo || offset > hi) continue;
+      let limit = Infinity;
+      let headOn = false;
+      let alongside = false;
+      for (const ob of this.obstacles) {
+        const band = ob.halfWidth + BIKE_HALF_WIDTH + (ob.vehicle ? VEHICLE_CLEARANCE : CLEARANCE);
+        const touching = Math.abs(ob.lateral - lateral) < ob.halfWidth + BIKE_HALF_WIDTH;
+        if (ob.gap < 0 && !touching) {
+          // Alongside: braking doesn't help, but don't move toward or across it.
+          const across = Math.sign(offset - ob.lateral) !== Math.sign(lateral - ob.lateral);
+          if (across || Math.abs(offset - ob.lateral) < band) alongside = true;
+          continue;
+        }
+        const closing = Math.max(speed, PLAN_SPEED) - ob.speed;
+        if (closing <= 0.3) continue;
+        const t = Math.max(0, ob.gap) / closing;
+        if (t > HORIZON_SEC) continue;
+        const move = Math.max(-rate * t, Math.min(rate * t, offset - lateral));
+        if (Math.abs(ob.lateral - (lateral + move)) >= band) continue;
+        if (ob.oncoming && ob.speed < -1) headOn = true;
+        // Keep a following distance that grows with the blocker's speed.
+        const room = Math.max(0, ob.gap - 2 - Math.max(0, ob.speed) * FOLLOW_HEADWAY_SEC);
+        limit = Math.min(limit, Math.sqrt(Math.max(0, ob.speed) ** 2 + 2 * decel * room));
+      }
+      if (alongside) continue;
+      let score = Math.abs(offset - bot.offset) * 0.6 + Math.abs(rel) * 0.4;
+      score += 0.15 * Math.max(0, Math.min(course, speed + 5) - limit);
+      // Left of the road centre is the oncoming lane.
+      if (oncoming) score += 1.5 * Math.max(0, -(offset + fromCentre));
+      if (headOn) score += 50;
+      if (score < bestScore) {
+        bestScore = score;
+        best = offset;
+        bestLimit = limit;
+      }
+    }
+    if (bestLimit === Infinity) return { offset: best, blockedSpeed: null };
+    // Boxed in: still edge toward the gap rather than waiting on traffic that waits for us.
+    const creep = Math.abs(best - lateral) > 0.3 ? CREEP_SPEED : 0;
+    return { offset: best, blockedSpeed: Math.max(bestLimit, creep) };
+  }
+
+  /**
+   * An aggressive bot alongside another rider on a straight closes to swinging distance: just inside
+   * its reach, never closer than a bike's width. Measured from where the bike really is.
+   */
+  private attackOffset(
+    bot: BotState,
+    self: number,
+    reach: number,
+    s: number,
+    lateral: number,
+    x: number,
+    z: number,
+    snap: SimSnapshot,
+  ): number | null {
+    if (bot.personality.aggression < 0.45 || !this.straightAhead(s, 40)) return null;
+    const r = snap.riders;
+    const yaw = this.line.yawAt(s);
+    let best: number | null = null;
+    let bestD = Infinity;
+    for (let j = 0; j < this.sim.riderCount; j++) {
+      if (j === self || r[j * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_STATE]! !== 0) continue;
+      const o = j * SNAPSHOT_STRIDE;
+      const dx = r[o + SNAPSHOT.POS]! - x;
+      const dz = r[o + SNAPSHOT.POS + 2]! - z;
+      const ahead = dx * -Math.sin(yaw) + dz * -Math.cos(yaw);
+      const side = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+      if (Math.abs(ahead) > 4 || Math.abs(side) > 5 || Math.abs(side) < 0.6) continue;
+      const d = Math.hypot(ahead, side);
+      if (d < bestD) {
+        bestD = d;
+        const standoff = clamp(0.4 + reach * 0.7, ATTACK_MIN_GAP, reach + 0.3);
+        best = lateral + side - Math.sign(side) * standoff;
+      }
+    }
+    if (best === null) return null;
+    const [lo, hi] = this.offsetRange(s);
+    return clamp(best, lo, hi);
+  }
+
+  private wantsSwing(
+    bot: BotState,
+    self: number,
+    reach: number,
+    x: number,
+    z: number,
+    heading: number,
+    snap: SimSnapshot,
+  ): boolean {
+    const r = snap.riders;
+    for (let j = 0; j < this.sim.riderCount; j++) {
+      if (j === self || r[j * SNAPSHOT_STRIDE + SNAPSHOT.RIDER_STATE]! !== 0) continue;
+      const o = j * SNAPSHOT_STRIDE;
+      const dx = r[o + SNAPSHOT.POS]! - x;
+      const dz = r[o + SNAPSHOT.POS + 2]! - z;
+      const ahead = dx * -Math.sin(heading) + dz * -Math.cos(heading);
+      const side = Math.abs(dx * Math.cos(heading) - dz * Math.sin(heading));
+      // In the swing box: alongside and within reach (skill makes the read sharper).
+      const slack = 0.4 * (1 - bot.personality.skill);
+      if (Math.abs(ahead) < 0.9 - slack && side > 0.5 && side < 0.3 + reach + 0.2 - slack) {
+        return bot.rng.next() < 0.03 + bot.personality.aggression * 0.12;
+      }
+    }
+    return false;
+  }
+}
+
+/** Heading of the rider at snapshot offset `o`, from its rotation (yaw of the -Z axis). */
+function headingOf(r: ArrayLike<number>, o: number): number {
+  const qx = r[o + SNAPSHOT.ROT]!;
+  const qy = r[o + SNAPSHOT.ROT + 1]!;
+  const qz = r[o + SNAPSHOT.ROT + 2]!;
+  const qw = r[o + SNAPSHOT.ROT + 3]!;
+  const fx = -2 * (qx * qz + qw * qy);
+  const fz = -(1 - 2 * (qx * qx + qy * qy));
+  return Math.atan2(-fx, -fz);
+}
+
+const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v));

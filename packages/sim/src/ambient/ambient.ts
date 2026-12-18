@@ -9,6 +9,7 @@ import {
   AGENT_STATE,
   AGENT_STRIDE,
   KIND,
+  isSmall,
   isTraffic,
   isWalker,
   type AgentKind,
@@ -56,6 +57,8 @@ const KERB_HEIGHT = 0.15;
 // Dogs.
 const DOG_NOTICE = 14;
 const DOG_CHASE_SPEED = 6.5;
+/** How far to the side of a rider a chasing dog runs, metres. */
+const DOG_BESIDE = 1.1;
 const DOG_LEASH = 30;
 const DOG_GIVE_UP = 25;
 const DOG_RETURN_SPEED = 3;
@@ -222,9 +225,13 @@ export class Ambient {
         const reach = KIND[a.kind].half[2] + 3;
         let touching = false;
         if (!rider.crashed && (rider.x - a.x) ** 2 + (rider.z - a.z) ** 2 <= reach * reach) {
-          this.world.contactPair(a.collider, riderColliders[r]!, (manifold) => {
-            if (manifold.numContacts() > 0) touching = true;
-          });
+          if (isSmall(a.kind)) {
+            touching = this.world.intersectionPair(a.collider, riderColliders[r]!);
+          } else {
+            this.world.contactPair(a.collider, riderColliders[r]!, (manifold) => {
+              if (manifold.numContacts() > 0) touching = true;
+            });
+          }
         }
         const started = touching && !(a.touching & bit);
         a.touching = touching ? a.touching | bit : a.touching & ~bit;
@@ -262,8 +269,9 @@ export class Ambient {
         .setTranslation(x, y + hy, z)
         .setRotation(yawQuat(yaw)),
     );
+    // Small agents are sensors: a bike passes through and knocks them over.
     const collider = this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(hx, hy, hz).setFriction(0.5),
+      RAPIER.ColliderDesc.cuboid(hx, hy, hz).setFriction(0.5).setSensor(isSmall(kind)),
       body,
     );
     collider.setEnabled(false);
@@ -560,8 +568,20 @@ export class Ambient {
         a.tx = home.x;
         a.tz = home.z;
       } else {
-        // Aim a little ahead of the rider.
-        this.moveToward(a, r.x + r.vx * 0.4, r.z + r.vz * 0.4, DOG_CHASE_SPEED);
+        // Run beside the rider, on the dog's side, barking: a hazard to swerve away from rather
+        // than a dog thrown under the wheel.
+        const speed = Math.hypot(r.vx, r.vz);
+        let tx = r.x;
+        let tz = r.z;
+        if (speed > 0.5) {
+          const fx = r.vx / speed;
+          const fz = r.vz / speed;
+          // Right of travel (fx, fz) is (-fz, fx); pick the side the dog is on.
+          const side = Math.sign((a.x - r.x) * -fz + (a.z - r.z) * fx) || 1;
+          tx += -fz * side * DOG_BESIDE + r.vx * 0.15;
+          tz += fx * side * DOG_BESIDE + r.vz * 0.15;
+        }
+        this.moveToward(a, tx, tz, DOG_CHASE_SPEED);
         a.state = AGENT_STATE.RUN;
         a.y = 0;
         return;

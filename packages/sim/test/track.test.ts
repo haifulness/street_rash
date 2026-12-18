@@ -9,7 +9,12 @@ afterEach(() => sims.splice(0).forEach((s) => s.dispose()));
 
 async function trackSim(riders = 1, track = squareTrack()) {
   const pulse = computeStats('pulse-200');
-  const sim = await Sim.create({ seed: 3, bikes: Array.from({ length: riders }, () => pulse), track });
+  const sim = await Sim.create({
+    seed: 3,
+    bikes: Array.from({ length: riders }, () => pulse),
+    track,
+    race: false,
+  });
   sims.push(sim);
   return sim;
 }
@@ -17,7 +22,12 @@ async function trackSim(riders = 1, track = squareTrack()) {
 describe('track maps', () => {
   it('builds trimeshes, walls and bumps from the track', () => {
     const track = squareTrack();
-    track.collision.boxes.push({ name: 'b', halfExtents: [2, 3, 2], position: [10, 3, -50], yaw: 0.5 });
+    track.collision.boxes.push({
+      name: 'b',
+      halfExtents: [2, 3, 2],
+      position: [10, 3, -50],
+      yaw: 0.5,
+    });
     track.bumps.push({ position: [0, -0.175, -40], yaw: 0, halfLength: 4, radius: 0.25 });
     const map = mapFromTrack(track);
     expect(map.shapes.map((s) => s.kind)).toEqual(['trimesh', 'box', 'cylinderX']);

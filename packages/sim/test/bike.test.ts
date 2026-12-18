@@ -1,6 +1,8 @@
 import { computeStats } from '@street-rash/shared';
 import { describe, expect, it } from 'vitest';
 import { RIDER_STATE, Sim, SNAPSHOT, type SimEvent } from '../src';
+import { Recovery } from '../src/bike/recovery';
+import { v3 } from '../src/vec';
 import { input, makeSim, ofType, pose, PULSE, run, withShapes } from './helpers';
 
 /** Let a fresh bike drop onto its suspension. */
@@ -305,5 +307,19 @@ describe('stats', () => {
     expect(sim.riderStatus(0).forwardSpeed).toBeLessThanOrEqual(10);
     expect(sim.stats(0).topSpeed).toBe(10);
     expect(() => sim.stats(5)).toThrow(RangeError);
+  });
+});
+
+describe('riders on foot', () => {
+  it('a bike knocks a walking rider down again, but leaves one lying or lifting the bike', () => {
+    const r = new Recovery();
+    r.start(v3(0, 1, 0), v3(10, 0, 0), 0);
+    r.state = RIDER_STATE.WALKING;
+    expect(r.knock(v3(8, 0, 0))).toBe(true);
+    expect(r.state).toBe(RIDER_STATE.THROWN);
+    r.state = RIDER_STATE.DOWN;
+    expect(r.knock(v3(8, 0, 0))).toBe(false);
+    r.state = RIDER_STATE.LIFTING;
+    expect(r.knock(v3(8, 0, 0))).toBe(false);
   });
 });

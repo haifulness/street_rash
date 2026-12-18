@@ -332,6 +332,40 @@ export class Bike {
     this.shoveTicks = SHOVE_TICKS;
   }
 
+  /**
+   * Put the bike back on the road at `position` (ground level), upright, still and facing `yaw`:
+   * for riders stuck or heading the wrong way. No effect while the rider is off the bike.
+   */
+  placeAt(position: V3, yaw: number): boolean {
+    if (this.crashed) return false;
+    const p = v3(position.x, position.y + Bike.spawnHeight(this.stats), position.z);
+    this.body.setTranslation(p, true);
+    this.body.setRotation(yawQuat(yaw), true);
+    this.body.setLinvel(v3(), true);
+    this.body.setAngvel(v3(), true);
+    this.shoveTicks = 0;
+    this.safePoint = { position: p, yaw };
+    this.ticksSinceSafePoint = 0;
+    return true;
+  }
+
+  /**
+   * Keep `share` of the bike's horizontal speed: 0 stops it dead against something big met slowly,
+   * just under 1 rides on through something small.
+   */
+  slow(share: number): void {
+    if (this.crashed) return;
+    const v = this.body.linvel();
+    this.body.setLinvel(v3(v.x * share, v.y, v.z * share), true);
+  }
+
+  /** Bounce up at `speed` m/s: the bike riding over something it knocked down. */
+  hop(speed: number): void {
+    if (this.crashed) return;
+    const v = this.body.linvel();
+    this.body.setLinvel(v3(v.x, Math.max(v.y, 0) + speed, v.z), true);
+  }
+
   /** Knock the rider off now (an ambient agent, or a weapon hit that took the last health). */
   knockOff(cause: CrashCause, events: BikeEvent[]): void {
     if (!this.crashed) this.crash(cause, events);

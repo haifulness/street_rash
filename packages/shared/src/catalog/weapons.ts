@@ -9,7 +9,10 @@ export interface WeaponDef {
   name: string;
   /** How far past the rider's shoulder the swing reaches, metres. */
   reach: number;
-  /** Health taken from the rider hit (riders have 100). */
+  /**
+   * Health taken from the rider hit (riders have 100, and get back on with 100): a bat knocks a rider
+   * off in 3 hits, a bottle in 4, a hand in 5. Weapons never wear out.
+   */
   damage: number;
   /** Sideways speed given to the rider hit, m/s, spread over a few ticks. */
   shove: number;
@@ -18,8 +21,6 @@ export interface WeaponDef {
   activeSec: number;
   recoverSec: number;
   cooldownSec: number;
-  /** Hits that connect before it breaks; Infinity for weapons that never break. */
-  durability: number;
   /** Which weapon is better: a knockdown swaps weapons only when the victim's ranks higher. */
   rank: number;
   /** Runtime model under public/assets, or null for the bare hand. */
@@ -31,13 +32,12 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     id: 'hand',
     name: 'Bare hand',
     reach: 1.0,
-    damage: 12,
+    damage: 20,
     shove: 1.2,
     windupSec: 0.08,
     activeSec: 0.12,
     recoverSec: 0.15,
     cooldownSec: 0.3,
-    durability: Infinity,
     rank: 0,
     model: null,
   },
@@ -45,13 +45,12 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     id: 'bottle',
     name: 'Glass bottle',
     reach: 1.25,
-    damage: 22,
+    damage: 25,
     shove: 1.8,
     windupSec: 0.1,
     activeSec: 0.12,
     recoverSec: 0.18,
     cooldownSec: 0.4,
-    durability: 3,
     rank: 1,
     model: 'weapons/weapon_bottle.glb',
   },
@@ -65,7 +64,6 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     activeSec: 0.14,
     recoverSec: 0.25,
     cooldownSec: 0.75,
-    durability: Infinity,
     rank: 2,
     model: 'weapons/weapon_bat.glb',
   },

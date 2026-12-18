@@ -1,17 +1,12 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { getWeapon, type InputCommand, type WeaponDef, type WeaponId } from '@street-rash/shared';
 import type { Bike } from '../bike/controller';
-import type { CrashCause } from '../bike/crash';
 import { headingOf } from '../bike/recovery';
 import { v3, yawQuat } from '../vec';
 import { Swing, SWING } from './swing';
 import { swingSide, type Side } from './target-side';
 
 export const MAX_HEALTH = 100;
-/** Health a rider gets back on with after a knockdown that left them with less. */
-export const REMOUNT_HEALTH = 60;
-/** Health lost to crashes that weren't weapon hits. */
-const CRASH_DAMAGE: Record<CrashCause, number> = { impact: 20, fell: 5, agent: 15, hit: 0 };
 
 /** The hit zone starts this far out from the bike's centre line, and is this tall and long. */
 const ZONE_INNER = 0.3;
@@ -35,14 +30,11 @@ export type CombatEvent =
       /** Roughly where the blow landed. */
       position: [number, number, number];
     }
-  | { type: 'weaponBroke'; riderId: number; weapon: WeaponId }
   /** A knockdown swapped weapons: `riderId` took `weapon` from `targetId`, who got `gave`. */
   | { type: 'weaponSwap'; riderId: number; targetId: number; weapon: WeaponId; gave: WeaponId };
 
 interface Fighter {
   weapon: WeaponDef;
-  /** Hits left before the weapon breaks. */
-  durability: number;
   health: number;
   swing: Swing;
   /** Space was held last tick: a swing starts on the press, not while it is held. */
@@ -62,13 +54,13 @@ export class Combat {
     private readonly world: RAPIER.World,
     private readonly bikes: readonly Bike[],
     loadout: readonly WeaponId[],
-    private readonly knockOff: (riderId: number) => void,
+    /** Knock `riderId` off; `attackerId` landed the hit. */
+    private readonly knockOff: (riderId: number, attackerId: number) => void,
   ) {
     this.fighters = bikes.map((_, i) => {
       const weapon = getWeapon(loadout[i] ?? 'hand');
       return {
         weapon,
-        durability: weapon.durability,
         health: MAX_HEALTH,
         swing: new Swing(),
         held: false,
@@ -99,17 +91,14 @@ export class Combat {
     });
   }
 
-  /** A rider came off the bike: the swing stops, and crashes that weren't hits cost health. */
-  crashed(riderId: number, cause: CrashCause): void {
-    const f = this.fighters[riderId]!;
-    f.swing.cancel();
-    f.health = Math.max(0, f.health - CRASH_DAMAGE[cause]);
+  /** A rider came off the bike: the swing stops. Only weapon hits cost health. */
+  crashed(riderId: number): void {
+    this.fighters[riderId]!.swing.cancel();
   }
 
-  /** Back on the bike: never with less than REMOUNT_HEALTH. */
+  /** Back on the bike with full health, so every knockdown takes the same number of hits. */
   remounted(riderId: number): void {
-    const f = this.fighters[riderId]!;
-    f.health = Math.max(f.health, REMOUNT_HEALTH);
+    this.fighters[riderId]!.health = MAX_HEALTH;
   }
 
   private sideFor(i: number): Side {
@@ -175,32 +164,20 @@ export class Combat {
     });
     this.bikes[target]!.shove(v3(right.x * side * w.shove, 0, right.z * side * w.shove));
 
-    attacker.durability--;
-    if (attacker.durability <= 0) {
-      events.push({ type: 'weaponBroke', riderId: i, weapon: w.id });
-      this.arm(attacker, getWeapon('hand'), Infinity);
-    }
-
     if (victim.health <= 0) {
-      this.knockOff(target);
+      this.knockOff(target, i);
       if (victim.weapon.rank > attacker.weapon.rank) {
-        const taken = { weapon: victim.weapon, durability: victim.durability };
-        const given = { weapon: attacker.weapon, durability: attacker.durability };
-        this.arm(attacker, taken.weapon, taken.durability);
-        this.arm(victim, given.weapon, given.durability);
+        const taken = victim.weapon;
+        victim.weapon = attacker.weapon;
+        attacker.weapon = taken;
         events.push({
           type: 'weaponSwap',
           riderId: i,
           targetId: target,
-          weapon: taken.weapon.id,
-          gave: given.weapon.id,
+          weapon: taken.id,
+          gave: victim.weapon.id,
         });
       }
     }
-  }
-
-  private arm(f: Fighter, weapon: WeaponDef, durability: number): void {
-    f.weapon = weapon;
-    f.durability = durability;
   }
 }
